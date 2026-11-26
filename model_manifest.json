@@ -1,6 +1,6 @@
 {
-    "model_version":  "2026.11.05.1",
-    "download_url":  "https://github.com/looknamx/SET/releases/download/model-2026.11.05.1/best.pt",
-    "sha256":  "6b4e466fa6c6226219e3b109cb6dfe84f10a42efdd50250ef9b2152bce3742a1",
+    "model_version":  "2026.11.26.1",
+    "download_url":  "https://github.com/looknamx/SET/releases/download/model-2026.11.26.1/best.pt",
+    "sha256":  "ba1433544cfb9f3d8d098818e238902402e70dcf11750b1cf4f790330d1cdd98",
     "min_app_version":  "2.7.6"
 }
