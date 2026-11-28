@@ -1,3 +1,10 @@
+import os
+import sys
+if getattr(sys, "frozen", False) and sys.platform == "win32":
+    import ctypes
+    _console_hwnd = ctypes.windll.kernel32.GetConsoleWindow()
+    if _console_hwnd:
+        ctypes.windll.user32.ShowWindow(_console_hwnd, 0)
 import cv2
 import numpy as np
 import mss
@@ -5,8 +12,6 @@ import interception
 import keyboard
 import time
 import win32gui
-import os
-import sys
 import configparser
 import threading
 import customtkinter as ctk
