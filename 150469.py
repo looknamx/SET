@@ -61,7 +61,6 @@ from runtime_systems import (
     get_due_buffs,
     load_with_single_recovery,
     select_due_buff,
-    select_due_skill,
     select_potion_action,
 )
 
@@ -143,7 +142,7 @@ class BotApp(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title(f"AI looknam Promax v{CURRENT_VERSION}")
-        self.geometry("500x850") 
+        self.geometry("600x780") 
         self.resizable(False, False)
 
         self.running = False
@@ -153,7 +152,10 @@ class BotApp(ctk.CTk):
         self.model = None
         self.template_dead = None
         self.potion_widgets = []
-        self.skill_widgets = []
+        self.save_buttons = []
+        self.save_status_labels = []
+        self._recording_hotkey = False
+        self._hotkey_bind_id = None
         self.ui_scale = 1.0 
         self.active_profile = "Profile 1"
         self._log_times = {}
@@ -229,7 +231,6 @@ class BotApp(ctk.CTk):
         self.yolo_enabled = parse_bool(config['GENERAL'].get('YoloEnabled'), True)
         self.buff_enabled = parse_bool(config['GENERAL'].get('BuffEnabled'), True)
         self.potion_enabled = parse_bool(config['GENERAL'].get('PotionEnabled'), True)
-        self.skill_rotation_enabled = parse_bool(config['GENERAL'].get('SkillRotationEnabled'), False)
         self.attack_click = parse_bool(config['GENERAL'].get('AttackClick'), False)
         self.attack_interval = clamp_float(config['GENERAL'].get('AttackIntervalSec', '0.8'), 0.8, 0.1, 10.0)
         self.rare_item_action = config['GENERAL'].get('RareItemAction', 'Log').strip().title()
@@ -298,19 +299,6 @@ class BotApp(ctk.CTk):
                         "key": parts[2].strip().lower(),
                         "dly": str(clamp_int(parts[3], 50, 20, 60000)),
                         "en": parts[4].strip().lower() == 'true'
-                    })
-
-        self.skills_list = []
-        if 'SKILL_ROTATION' in config:
-            for _, value in config['SKILL_ROTATION'].items():
-                parts = value.split(',')
-                if len(parts) == 5:
-                    self.skills_list.append({
-                        "key": parts[0].strip().lower(),
-                        "cooldown": str(clamp_float(parts[1], 1.0, 0.1, 3600.0)),
-                        "min_sp": str(clamp_int(parts[2], 0, 0, 100)),
-                        "target_only": parts[3].strip().lower() == 'true',
-                        "en": parts[4].strip().lower() == 'true',
                     })
 
     def check_and_download_model(self):
@@ -497,7 +485,6 @@ class BotApp(ctk.CTk):
         self.var_yolo_en.set(self.yolo_enabled)
         self.var_buff_en.set(self.buff_enabled)
         self.var_pot_en.set(self.potion_enabled)
-        self.var_skill_rotation.set(self.skill_rotation_enabled)
         self.var_attack_click.set(self.attack_click)
         self.var_attack_interval.set(str(self.attack_interval))
         self.var_rare_action.set(self.rare_item_action)
@@ -534,7 +521,6 @@ class BotApp(ctk.CTk):
         
         self.render_buffs()
         self.render_potions()
-        self.render_skills()
         self.update_hotkey_display()
         self._loading_ui = False
 
@@ -546,66 +532,142 @@ class BotApp(ctk.CTk):
         save_profile(self.master_cfg, self.master_file)
         print(f">> 📏 ปรับขนาดหน้าจอเป็น: {int(scale_val*100)}%")
 
+    def select_tab(self, tab_key):
+        if tab_key not in self.tab_pages:
+            return
+        self.active_tab_key = tab_key
+        self.tab_pages[tab_key].tkraise()
+        for key, btn in self.tab_buttons.items():
+            if key == tab_key:
+                btn.configure(fg_color="#1F6AA5", hover_color="#195788", text_color="#FFFFFF")
+            else:
+                btn.configure(fg_color="transparent", hover_color="#262A33", text_color="#C8CED8")
+
+    def _create_save_footer(self, parent, default_text, include_status=True):
+        footer = ctk.CTkFrame(parent, fg_color="#181A1F", corner_radius=8)
+        footer.pack(fill="x", side="bottom", padx=6, pady=(6, 6))
+        if include_status:
+            status_lbl = ctk.CTkLabel(
+                footer,
+                text="บันทึกอัตโนมัติเมื่อแก้ไข",
+                font=("Arial", 11),
+                text_color="#888888",
+            )
+            status_lbl.pack(pady=(6, 0))
+            self.save_status_labels.append(status_lbl)
+        btn = ctk.CTkButton(
+            footer,
+            text=default_text,
+            height=38,
+            font=("Arial", 14, "bold"),
+            fg_color="#1F6AA5",
+            hover_color="#195788",
+            command=self.save_config,
+        )
+        btn.pack(fill="x", padx=12, pady=8)
+        self.save_buttons.append((btn, default_text))
+        return btn
+
     def build_ui(self):
         self.main_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self.main_frame.pack(fill="both", expand=True, padx=10, pady=(10, 0))
+        self.main_frame.pack(fill="both", expand=True, padx=10, pady=(10, 8))
 
-        self.header_frame = ctk.CTkFrame(self.main_frame, fg_color="transparent", height=30)
-        self.header_frame.pack(fill="x", side="top", pady=(0, 5))
+        self.header_frame = ctk.CTkFrame(self.main_frame, fg_color="transparent", height=32)
+        self.header_frame.pack(fill="x", side="top", pady=(0, 8))
         
         self.profile_var = ctk.StringVar(value=self.active_profile)
-        self.profile_menu = ctk.CTkComboBox(self.header_frame, values=["Profile 1", "Profile 2", "Profile 3"], variable=self.profile_var, width=120, command=self.on_profile_change)
-        self.profile_menu.pack(side="left", padx=5)
+        self.profile_menu = ctk.CTkComboBox(self.header_frame, values=["Profile 1", "Profile 2", "Profile 3"], variable=self.profile_var, width=130, command=self.on_profile_change)
+        self.profile_menu.pack(side="left", padx=2)
         
         self.scale_frame = ctk.CTkFrame(self.header_frame, fg_color="transparent")
         self.scale_frame.pack(side="right")
-        ctk.CTkButton(self.scale_frame, text="a", width=25, height=25, fg_color="#333333", hover_color="#444444", command=lambda: self.set_ui_scale(0.75)).pack(side="left", padx=2)
-        ctk.CTkButton(self.scale_frame, text="A", width=25, height=25, fg_color="#333333", hover_color="#444444", command=lambda: self.set_ui_scale(1.0)).pack(side="left", padx=2)
+        ctk.CTkButton(self.scale_frame, text="a", width=26, height=26, fg_color="#333333", hover_color="#444444", command=lambda: self.set_ui_scale(0.75)).pack(side="left", padx=2)
+        ctk.CTkButton(self.scale_frame, text="A", width=26, height=26, fg_color="#333333", hover_color="#444444", command=lambda: self.set_ui_scale(1.0)).pack(side="left", padx=2)
 
-        self.tabview = ctk.CTkTabview(self.main_frame, width=460, height=730)
-        self.tabview.pack(padx=0, pady=0)
+        self.workspace_frame = ctk.CTkFrame(self.main_frame, fg_color="transparent")
+        self.workspace_frame.pack(fill="both", expand=True)
 
-        self.tab_main = self.tabview.add("🎮 ควบคุม")
-        self.tab_config = self.tabview.add("⚙️ ตั้งค่า")
-        self.tab_potion = self.tabview.add("💊 ยา & บัพ") 
-        self.tab_camera = self.tabview.add("📺 กล้อง")
+        # Left icon-only sidebar with hover tooltips
+        self.sidebar_frame = ctk.CTkFrame(self.workspace_frame, width=62, fg_color="#181A1F", corner_radius=10)
+        self.sidebar_frame.pack(side="left", fill="y", padx=(0, 8))
+        self.sidebar_frame.pack_propagate(False)
+
+        self.content_frame = ctk.CTkFrame(self.workspace_frame, fg_color="#20232A", corner_radius=10)
+        self.content_frame.pack(side="right", fill="both", expand=True)
+        self.content_frame.grid_rowconfigure(0, weight=1)
+        self.content_frame.grid_columnconfigure(0, weight=1)
+
+        self.tab_buttons = {}
+        self.tab_pages = {}
+        self.save_buttons = []
+        self.save_status_labels = []
+
+        nav_items = [
+            ("main", "🎮"),
+            ("settings", "⚙️"),
+            ("control_settings", "🔧"),
+            ("potion", "💊"),
+            ("camera", "📺"),
+        ]
+        for idx, (key, icon) in enumerate(nav_items):
+            btn = ctk.CTkButton(
+                self.sidebar_frame,
+                text=icon,
+                width=46,
+                height=44,
+                anchor="center",
+                corner_radius=8,
+                font=("Arial", 20),
+                fg_color="transparent",
+                hover_color="#262A33",
+                text_color="#C8CED8",
+                command=lambda k=key: self.select_tab(k),
+            )
+            btn.pack(padx=8, pady=(10 if idx == 0 else 4, 4))
+            self.tab_buttons[key] = btn
+
+            page = ctk.CTkFrame(self.content_frame, fg_color="transparent")
+            page.grid(row=0, column=0, sticky="nsew", padx=6, pady=6)
+            self.tab_pages[key] = page
+
+        self.tab_main = self.tab_pages["main"]
+        self.tab_settings = self.tab_pages["settings"]
+        self.tab_control_settings = self.tab_pages["control_settings"]
+        self.tab_potion = self.tab_pages["potion"]
+        self.tab_camera = self.tab_pages["camera"]
 
         # ==================== TAB 1: ควบคุม ====================
-        
         self.var_yolo_en = ctk.BooleanVar(value=self.yolo_enabled)
         self.var_buff_en = ctk.BooleanVar(value=self.buff_enabled)
         self.var_pot_en = ctk.BooleanVar(value=self.potion_enabled)
 
-        sw_frame = ctk.CTkFrame(self.tab_main, fg_color="transparent")
-        sw_frame.pack(side="top", fill="x", padx=10, pady=(5, 10))
+        sw_frame = ctk.CTkFrame(self.tab_main, fg_color="#181A1F", corner_radius=8)
+        sw_frame.pack(side="top", fill="x", padx=10, pady=(8, 12))
         
-        ctk.CTkSwitch(sw_frame, text="ตาวิเศษ (YOLO)", variable=self.var_yolo_en, command=self.toggle_yolo_switch, font=("Arial", 12)).pack(side="left", expand=True)
-        ctk.CTkSwitch(sw_frame, text="ออโต้บัพ", variable=self.var_buff_en, command=self.toggle_buff_switch, font=("Arial", 12)).pack(side="left", expand=True)
-        ctk.CTkSwitch(sw_frame, text="ปั้มยา", variable=self.var_pot_en, command=self.toggle_pot_switch, font=("Arial", 12)).pack(side="left", expand=True)
+        ctk.CTkSwitch(sw_frame, text="ตาวิเศษ (YOLO)", variable=self.var_yolo_en, command=self.toggle_yolo_switch, font=("Arial", 12)).pack(side="left", expand=True, pady=10, padx=6)
+        ctk.CTkSwitch(sw_frame, text="ออโต้บัพ", variable=self.var_buff_en, command=self.toggle_buff_switch, font=("Arial", 12)).pack(side="left", expand=True, pady=10, padx=6)
+        ctk.CTkSwitch(sw_frame, text="ปั้มยา", variable=self.var_pot_en, command=self.toggle_pot_switch, font=("Arial", 12)).pack(side="left", expand=True, pady=10, padx=6)
 
-        ctk.CTkLabel(self.tab_main, text="System Log (ประวัติการทำงาน)", font=("Arial", 14, "bold"), text_color="#A0A0A0").pack(side="top", anchor="w", padx=20, pady=(0, 5))
-        self.log_textbox = ctk.CTkTextbox(self.tab_main, width=420, height=290, fg_color="#000000", text_color="#00FF00", font=("Consolas", 12))
-        self.log_textbox.pack(side="top", padx=20, pady=5)
+        ctk.CTkLabel(self.tab_main, text="System Log (ประวัติการทำงาน)", font=("Arial", 14, "bold"), text_color="#A0A0A0").pack(side="top", anchor="w", padx=14, pady=(0, 5))
+        self.log_textbox = ctk.CTkTextbox(self.tab_main, height=340, fg_color="#000000", text_color="#00FF00", font=("Consolas", 12))
+        self.log_textbox.pack(side="top", fill="both", expand=True, padx=14, pady=5)
         self.lbl_hotkeys = ctk.CTkLabel(self.tab_main, text="", font=("Arial", 13), text_color="#888888", justify="left")
         self.lbl_hotkeys.pack(side="top", pady=(10, 10))
         self.btn_preflight = ctk.CTkButton(
             self.tab_main,
             text="ตรวจสอบระบบ",
-            width=160,
-            height=28,
+            width=180,
+            height=30,
             fg_color="#2E7D32",
             hover_color="#256528",
             command=self.run_preflight_ui,
         )
         self.btn_preflight.pack(side="top", pady=(0, 8))
         self.update_hotkey_display() 
-        self.btn_update = ctk.CTkButton(self.tab_main, text="🔄 ตรวจสอบเวอร์ชันใหม่", width=160, height=28, fg_color="#3B8ED0", command=self.check_for_updates)
-        self.btn_update.pack(side="bottom", pady=(0, 20))
+        self.btn_update = ctk.CTkButton(self.tab_main, text="🔄 ตรวจสอบเวอร์ชันใหม่", width=180, height=30, fg_color="#3B8ED0", command=self.check_for_updates)
+        self.btn_update.pack(side="bottom", pady=(0, 14))
 
-        # ==================== TAB 2: ตั้งค่า ====================
-        self.scroll_cfg = ctk.CTkScrollableFrame(self.tab_config, width=400, height=680)
-        self.scroll_cfg.pack(fill="both", expand=True)
-
+        # ==================== Shared Config Variables ====================
         self.var_game_title = ctk.StringVar(value=self.game_title); self.var_offset = ctk.StringVar(value=str(self.offset_px))
         self.var_conf_monster = ctk.StringVar(value=str(self.conf_monster)); self.var_conf_rare = ctk.StringVar(value=str(self.conf_rare))
         self.var_hk_master = ctk.StringVar(value=self.hk_master)
@@ -638,13 +700,16 @@ class BotApp(ctk.CTk):
         self.var_watchdog_game_timeout = ctk.StringVar(value=str(self.watchdog_game_timeout))
         self.var_watchdog_errors = ctk.StringVar(value=str(self.watchdog_max_errors))
         self.var_webhook = ctk.StringVar(value=self.discord_webhook_url)
-        self.var_skill_rotation = ctk.BooleanVar(value=self.skill_rotation_enabled)
 
-        ctk.CTkLabel(self.scroll_cfg, text="1. ตั้งค่าพื้นฐาน", font=("Arial", 16, "bold")).pack(anchor="w", pady=(10,5))
+        # ==================== TAB 2: ตั้งค่า ====================
+        self.scroll_cfg = ctk.CTkScrollableFrame(self.tab_settings, fg_color="transparent")
+        self.scroll_cfg.pack(fill="both", expand=True, padx=4, pady=(4, 0))
+
+        ctk.CTkLabel(self.scroll_cfg, text="1. ตั้งค่าพื้นฐาน", font=("Arial", 16, "bold")).pack(anchor="w", pady=(8, 5))
         self.create_input_row(self.scroll_cfg, "หน้าต่างเกม:", self.var_game_title)
         self.create_input_row(self.scroll_cfg, "ขอบจอ (px):", self.var_offset)
-        self.create_input_row(self.scroll_cfg, "Mouse device (Auto/10-19):", self.var_mouse_device)
-        self.create_input_row(self.scroll_cfg, "Keyboard device (Auto/0-9):", self.var_keyboard_device)
+        self.create_input_row(self.scroll_cfg, "Mouse:", self.var_mouse_device)
+        self.create_input_row(self.scroll_cfg, "Keyboard:", self.var_keyboard_device)
         
         self.sw_stop_death = ctk.CTkSwitch(self.scroll_cfg, text="หยุดบอทอัตโนมัติเมื่อตัวละครตาย", variable=self.var_stop_on_death, font=("Arial", 13), progress_color="#FF3333")
         self.sw_stop_death.pack(anchor="w", padx=20, pady=(5, 10))
@@ -658,68 +723,84 @@ class BotApp(ctk.CTk):
         ctk.CTkComboBox(f_rare, values=["Log", "Stop", "Key"], variable=self.var_rare_action, width=195).pack(side="left", padx=5)
         self.create_input_row(self.scroll_cfg, "Rare item key:", self.var_rare_key)
 
-        ctk.CTkLabel(self.scroll_cfg, text="2. ความแม่นยำ AI (0.1-1.0)", font=("Arial", 16, "bold")).pack(anchor="w", pady=(15,5))
+        ctk.CTkLabel(self.scroll_cfg, text="2. ตั้งค่าปุ่มลัด (Hotkeys)", font=("Arial", 16, "bold")).pack(anchor="w", pady=(15, 5))
+        f_hk = ctk.CTkFrame(self.scroll_cfg, fg_color="transparent")
+        f_hk.pack(fill="x", pady=2)
+        ctk.CTkLabel(f_hk, text="ปุ่มลัดหลัก (Master):", width=145, anchor="e").pack(side="left", padx=5)
+        ctk.CTkEntry(f_hk, textvariable=self.var_hk_master, width=95, justify="center", state="readonly").pack(side="left", padx=(5, 4))
+        self.btn_record_hotkey = ctk.CTkButton(
+            f_hk,
+            text="🎯 กดเพื่อบันทึก",
+            width=96,
+            height=28,
+            fg_color="#2B5B84",
+            hover_color="#1F4566",
+            command=self.start_hotkey_record,
+        )
+        self.btn_record_hotkey.pack(side="left", padx=2)
+
+        ctk.CTkLabel(self.scroll_cfg, text="3. ความแม่นยำ AI (0.1-1.0)", font=("Arial", 16, "bold")).pack(anchor="w", pady=(15, 5))
         self.create_input_row(self.scroll_cfg, "Monster:", self.var_conf_monster)
         self.create_input_row(self.scroll_cfg, "Rare Item:", self.var_conf_rare)
         
         self.btn_force_ai = ctk.CTkButton(self.scroll_cfg, text="🔄 บังคับอัปเดตโมเดล AI (best.pt)", fg_color="#8B0000", hover_color="#6B0000", height=32, command=self.force_update_ai)
         self.btn_force_ai.pack(pady=(10, 5))
 
-        ctk.CTkLabel(self.scroll_cfg, text="3. ตั้งค่าปุ่มลัด (Hotkeys)", font=("Arial", 16, "bold")).pack(anchor="w", pady=(15,5))
-        self.create_input_row(self.scroll_cfg, "ปุ่มลัดหลัก (Master):", self.var_hk_master)
+        self.btn_save = self._create_save_footer(self.tab_settings, "💾 บันทึกการตั้งค่า (Save)")
 
-        ctk.CTkLabel(self.scroll_cfg, text="4. ค้นหา & แก้ติดขัด (Teleport)", font=("Arial", 16, "bold")).pack(anchor="w", pady=(15,5))
-        
-        self.sw_teleport = ctk.CTkSwitch(self.scroll_cfg, text="[ค้นหา] วิงเมื่อหามอนสเตอร์ไม่เจอ", variable=self.var_enable_teleport, font=("Arial", 13), progress_color="#FFB000")
+        # ==================== TAB 3: ตั้งค่า Control ====================
+        self.scroll_ctrl_cfg = ctk.CTkScrollableFrame(self.tab_control_settings, fg_color="transparent")
+        self.scroll_ctrl_cfg.pack(fill="both", expand=True, padx=4, pady=(4, 0))
+
+        ctk.CTkLabel(self.scroll_ctrl_cfg, text="1. ตั้งค่า Teleport", font=("Arial", 16, "bold")).pack(anchor="w", pady=(8, 5))
+        self.sw_teleport = ctk.CTkSwitch(self.scroll_ctrl_cfg, text="[ค้นหา] วิงเมื่อหามอนสเตอร์ไม่เจอ", variable=self.var_enable_teleport, font=("Arial", 13), progress_color="#FFB000")
         self.sw_teleport.pack(anchor="w", padx=20, pady=(2, 5))
         
-        self.sw_tp_stuck = ctk.CTkSwitch(self.scroll_cfg, text="[ติดขัด] วิงหนีเมื่อตีมอนนานเกินไป", variable=self.var_auto_tp_stuck, font=("Arial", 13), progress_color="#FF3333")
+        self.sw_tp_stuck = ctk.CTkSwitch(self.scroll_ctrl_cfg, text="[ติดขัด] วิงหนีเมื่อตีมอนนานเกินไป", variable=self.var_auto_tp_stuck, font=("Arial", 13), progress_color="#FF3333")
         self.sw_tp_stuck.pack(anchor="w", padx=20, pady=(2, 10))
 
-        f_tp_mode = ctk.CTkFrame(self.scroll_cfg, fg_color="transparent"); f_tp_mode.pack(fill="x", pady=2)
+        f_tp_mode = ctk.CTkFrame(self.scroll_ctrl_cfg, fg_color="transparent"); f_tp_mode.pack(fill="x", pady=2)
         ctk.CTkLabel(f_tp_mode, text="รูปแบบ (Mode):", width=145, anchor="e").pack(side="left", padx=5)
         ctk.CTkComboBox(f_tp_mode, values=["Fly Wing", "Skill"], variable=self.var_teleport_mode, width=195).pack(side="left", padx=5)
         
-        self.create_input_row(self.scroll_cfg, "ปุ่มกด (Key):", self.var_teleport_key)
-        self.create_input_row(self.scroll_cfg, "เวลารอค้นหา (วิ):", self.var_teleport_wait)
-        self.create_input_row(self.scroll_cfg, "เวลาติดขัด (วิ):", self.var_auto_tp_stuck_sec)
+        self.create_input_row(self.scroll_ctrl_cfg, "ปุ่มกด (Key):", self.var_teleport_key)
+        self.create_input_row(self.scroll_ctrl_cfg, "เวลารอค้นหา (วิ):", self.var_teleport_wait)
+        self.create_input_row(self.scroll_ctrl_cfg, "เวลาติดขัด (วิ):", self.var_auto_tp_stuck_sec)
 
-        self.btn_save = ctk.CTkButton(self.scroll_cfg, text="💾 บันทึกการตั้งค่า (Save)", height=40, font=("Arial", 14, "bold"), command=self.save_config)
-        self.btn_save.pack(pady=30)
+        ctk.CTkLabel(self.scroll_ctrl_cfg, text="2. ตั้งค่า Smart Target", font=("Arial", 16, "bold")).pack(anchor="w", pady=(15, 5))
+        ctk.CTkSwitch(self.scroll_ctrl_cfg, text="เปิด Smart Target และ blacklist", variable=self.var_smart_target).pack(anchor="w", padx=20, pady=4)
+        self.create_input_row(self.scroll_ctrl_cfg, "Blacklist (sec):", self.var_target_blacklist)
+        self.create_input_row(self.scroll_ctrl_cfg, "Edge margin (%):", self.var_target_edge)
+        ctk.CTkSwitch(self.scroll_ctrl_cfg, text="Enable Kill Confirmation", variable=self.var_kill_confirmation).pack(anchor="w", padx=20, pady=4)
+        self.create_input_row(self.scroll_ctrl_cfg, "Missing frames:", self.var_kill_missing_frames)
+        self.create_input_row(self.scroll_ctrl_cfg, "Missing time (sec):", self.var_kill_missing_seconds)
+        self.create_input_row(self.scroll_ctrl_cfg, "Min engagement (sec):", self.var_kill_min_engagement)
+        ctk.CTkSwitch(self.scroll_ctrl_cfg, text="ขยับหนีก่อน teleport", variable=self.var_stuck_move).pack(anchor="w", padx=20, pady=4)
+        self.create_input_row(self.scroll_ctrl_cfg, "Failures before TP:", self.var_stuck_attempts)
+        self.create_input_row(self.scroll_ctrl_cfg, "Failure window (sec):", self.var_stuck_window)
+        self.create_input_row(self.scroll_ctrl_cfg, "Progress distance:", self.var_target_progress)
 
-        # ==================== TAB 3: ปั้มยา (POTION) ====================
-        ctk.CTkLabel(self.scroll_cfg, text="5. Smart Target", font=("Arial", 16, "bold")).pack(anchor="w", pady=(15, 5))
-        ctk.CTkSwitch(self.scroll_cfg, text="เปิด Smart Target และ blacklist", variable=self.var_smart_target).pack(anchor="w", padx=20, pady=4)
-        self.create_input_row(self.scroll_cfg, "Blacklist (sec):", self.var_target_blacklist)
-        self.create_input_row(self.scroll_cfg, "Edge margin (%):", self.var_target_edge)
-        ctk.CTkSwitch(self.scroll_cfg, text="Enable Kill Confirmation", variable=self.var_kill_confirmation).pack(anchor="w", padx=20, pady=4)
-        self.create_input_row(self.scroll_cfg, "Missing frames:", self.var_kill_missing_frames)
-        self.create_input_row(self.scroll_cfg, "Missing time (sec):", self.var_kill_missing_seconds)
-        self.create_input_row(self.scroll_cfg, "Min engagement (sec):", self.var_kill_min_engagement)
-        ctk.CTkSwitch(self.scroll_cfg, text="ขยับหนีก่อน teleport", variable=self.var_stuck_move).pack(anchor="w", padx=20, pady=4)
-        self.create_input_row(self.scroll_cfg, "Failures before TP:", self.var_stuck_attempts)
-        self.create_input_row(self.scroll_cfg, "Failure window (sec):", self.var_stuck_window)
-        self.create_input_row(self.scroll_cfg, "Progress distance:", self.var_target_progress)
+        ctk.CTkLabel(self.scroll_ctrl_cfg, text="3. Watchdog", font=("Arial", 16, "bold")).pack(anchor="w", pady=(15, 5))
+        ctk.CTkSwitch(self.scroll_ctrl_cfg, text="เปิด Watchdog", variable=self.var_watchdog).pack(anchor="w", padx=20, pady=4)
+        self.create_input_row(self.scroll_ctrl_cfg, "Worker timeout:", self.var_watchdog_worker_timeout)
+        self.create_input_row(self.scroll_ctrl_cfg, "Game missing timeout:", self.var_watchdog_game_timeout)
+        self.create_input_row(self.scroll_ctrl_cfg, "Max loop errors:", self.var_watchdog_errors)
+        self.create_input_row(self.scroll_ctrl_cfg, "Discord webhook:", self.var_webhook, show_char="*")
 
-        ctk.CTkLabel(self.scroll_cfg, text="6. Watchdog", font=("Arial", 16, "bold")).pack(anchor="w", pady=(15, 5))
-        ctk.CTkSwitch(self.scroll_cfg, text="เปิด Watchdog", variable=self.var_watchdog).pack(anchor="w", padx=20, pady=4)
-        self.create_input_row(self.scroll_cfg, "Worker timeout:", self.var_watchdog_worker_timeout)
-        self.create_input_row(self.scroll_cfg, "Game missing timeout:", self.var_watchdog_game_timeout)
-        self.create_input_row(self.scroll_cfg, "Max loop errors:", self.var_watchdog_errors)
-        self.create_input_row(self.scroll_cfg, "Discord webhook:", self.var_webhook, show_char="*")
-        ctk.CTkButton(
-            self.scroll_cfg,
-            text="บันทึก Smart Target / Watchdog",
-            height=36,
-            command=self.save_config,
-        ).pack(pady=(15, 25))
+        self._create_save_footer(self.tab_control_settings, "💾 บันทึกการตั้งค่า Control (Save)")
 
+        # ==================== TAB 4: ยา & บัพ ====================
         self.scroll_pot = ctk.CTkScrollableFrame(self.tab_potion, fg_color="transparent")
-        self.scroll_pot.pack(fill="both", expand=True)
+        self.scroll_pot.pack(fill="both", expand=True, padx=4, pady=(4, 0))
 
-        ctk.CTkLabel(self.scroll_pot, text="[ AUTO BUFF ]", text_color="#FFD700", font=("Arial", 14, "bold")).pack(pady=(10,5))
+        ctk.CTkLabel(self.scroll_pot, text="[ AUTO BUFF ]", text_color="#FFD700", font=("Arial", 14, "bold")).pack(pady=(10, 5))
+        buff_head = ctk.CTkFrame(self.scroll_pot, fg_color="transparent")
+        buff_head.pack(fill="x", padx=2)
+        buff_head.grid_columnconfigure((0, 1, 2, 3), weight=1)
+        for idx, text in enumerate(["ปุ่ม", "CD (วิ)", "รอ (วิ)", "ลบ"]):
+            ctk.CTkLabel(buff_head, text=text, font=("Arial", 12, "bold")).grid(row=0, column=idx)
         self.buff_rows_container = ctk.CTkFrame(self.scroll_pot, fg_color="transparent")
-        self.buff_rows_container.pack(fill="x", padx=5)
+        self.buff_rows_container.pack(fill="x", padx=2, pady=2)
         self.buff_ui_rows = []
         self.render_buffs()
         ctk.CTkButton(
@@ -731,57 +812,25 @@ class BotApp(ctk.CTk):
             hover_color="#3b3b3b",
             command=lambda: self.add_buff_ui_row("", "", "0.5"),
         ).pack(pady=(5, 15))
-        ctk.CTkButton(
-            self.scroll_pot,
-            text="บันทึก Auto Buff",
-            height=32,
-            fg_color="#A65D1A",
-            hover_color="#CC7722",
-            command=self.save_config,
-        ).pack(pady=(0, 5))
-        self.lbl_potion_save_status = ctk.CTkLabel(
-            self.scroll_pot,
-            text="บันทึกอัตโนมัติเมื่อแก้ไข",
-            font=("Arial", 11),
-            text_color="#888888",
-        )
-        self.lbl_potion_save_status.pack(pady=(0, 8))
 
         ctk.CTkFrame(self.scroll_pot, height=1, fg_color="#444444").pack(fill="x", padx=15, pady=(0, 10))
-        ctk.CTkLabel(self.scroll_pot, text="[ SKILL ROTATION ]", text_color="#66B2FF", font=("Arial", 14, "bold")).pack(pady=(10, 5))
-        ctk.CTkSwitch(self.scroll_pot, text="เปิด Skill Rotation", variable=self.var_skill_rotation).pack(anchor="w", padx=15, pady=5)
-        skill_head = ctk.CTkFrame(self.scroll_pot, fg_color="transparent")
-        skill_head.pack(fill="x", padx=2)
-        skill_head.grid_columnconfigure((0, 1, 2, 3, 4, 5), weight=1)
-        for index, text in enumerate(["เปิด", "ปุ่ม", "CD(s)", "SP>=", "มีเป้า", "ลบ"]):
-            ctk.CTkLabel(skill_head, text=text, font=("Arial", 11, "bold")).grid(row=0, column=index)
-        self.skill_container = ctk.CTkFrame(self.scroll_pot, fg_color="transparent", height=1)
-        self.skill_container.pack(fill="x", pady=2)
-        self.render_skills()
-        ctk.CTkButton(
-            self.scroll_pot,
-            text="+ เพิ่มสกิล",
-            width=120,
-            height=28,
-            fg_color="#2b2b2b",
-            hover_color="#444444",
-            command=self.add_new_skill_row,
-        ).pack(pady=(5, 15))
-
-        ctk.CTkFrame(self.scroll_pot, height=1, fg_color="#444444").pack(fill="x", padx=15, pady=(0, 10))
-        ctk.CTkLabel(self.scroll_pot, text="[ ระบบฟื้นฟู HP / SP ]", text_color="#d4af37", font=("Arial", 14, "bold")).pack(pady=(10,5))
+        ctk.CTkLabel(self.scroll_pot, text="[ ระบบฟื้นฟู HP / SP ]", text_color="#d4af37", font=("Arial", 14, "bold")).pack(pady=(10, 5))
         head = ctk.CTkFrame(self.scroll_pot, fg_color="transparent"); head.pack(fill="x", padx=2)
-        head.grid_columnconfigure((0,1,2,3,4,5), weight=1)
-        for i, text in enumerate(["เปิด", "ชนิด", "< %", "ปุ่ม", "ดีเลย์(ms)", "ลบ"]): ctk.CTkLabel(head, text=text, font=("Arial", 12, "bold")).grid(row=0, column=i)
+        head.grid_columnconfigure((0, 1, 2, 3, 4, 5), weight=1)
+        for i, text in enumerate(["เปิด", "ชนิด", "< %", "ปุ่ม", "ดีเลย์(ms)", "ลบ"]):
+            ctk.CTkLabel(head, text=text, font=("Arial", 12, "bold")).grid(row=0, column=i)
         self.pot_container = ctk.CTkFrame(self.scroll_pot, fg_color="transparent"); self.pot_container.pack(fill="x", pady=2)
         ctk.CTkButton(self.scroll_pot, text="+ เพิ่มไอเทม", width=120, height=28, fg_color="#2b2b2b", hover_color="#444444", command=self.add_new_potion_row).pack(pady=15)
         self.render_potions()
-        ctk.CTkButton(self.scroll_pot, text="💾 บันทึกการตั้งค่ายา", height=35, font=("Arial", 13, "bold"), fg_color="#A65D1A", hover_color="#CC7722", command=self.save_config).pack(pady=10)
 
-        # ==================== TAB 4: กล้อง (YOLO) ====================
-        ctk.CTkLabel(self.tab_camera, text="Live Preview", font=("Arial", 20, "bold")).pack(pady=10)
-        self.camera_label = ctk.CTkLabel(self.tab_camera, text="[รอการเชื่อมต่อภาพจากเกม]", width=420, height=320, fg_color="#1E1E1E", corner_radius=10)
+        self._create_save_footer(self.tab_potion, "💾 บันทึกการตั้งค่ายา & บัพ (Save)", include_status=True)
+
+        # ==================== TAB 5: กล้อง (YOLO) ====================
+        ctk.CTkLabel(self.tab_camera, text="Live Preview", font=("Arial", 20, "bold")).pack(pady=15)
+        self.camera_label = ctk.CTkLabel(self.tab_camera, text="[รอการเชื่อมต่อภาพจากเกม]", width=440, height=340, fg_color="#1E1E1E", corner_radius=10)
         self.camera_label.pack(pady=10)
+
+        self.select_tab("main")
 
         # ==================== Status Bar ====================
         self.status_bar = ctk.CTkFrame(self, height=35, fg_color="#111111", corner_radius=0)
@@ -792,15 +841,6 @@ class BotApp(ctk.CTk):
         self.lbl_hp_status = ctk.CTkLabel(self.status_bar, text="HP: --%", font=("Arial", 12, "bold"), text_color="#FF6666"); self.lbl_hp_status.pack(side="left", padx=10, pady=2)
         self.lbl_sp_status = ctk.CTkLabel(self.status_bar, text="SP: --%", font=("Arial", 12, "bold"), text_color="#66B2FF"); self.lbl_sp_status.pack(side="left", padx=10, pady=2)
         self.lbl_status_main = ctk.CTkLabel(self.status_bar, text="สถานะ: รอโหลด...", font=("Arial", 12, "bold"), text_color="orange"); self.lbl_status_main.pack(side="right", padx=10, pady=2)
-
-    def render_skills(self):
-        if not hasattr(self, "skill_container"):
-            return
-        for widget in self.skill_container.winfo_children():
-            widget.destroy()
-        self.skill_widgets.clear()
-        for index, skill in enumerate(self.skills_list):
-            self.create_skill_row(index, skill)
 
     def render_buffs(self):
         if not hasattr(self, "buff_rows_container"):
@@ -813,52 +853,6 @@ class BotApp(ctk.CTk):
                 key, str(setting["cooldown"]), str(setting["cast_delay"])
             )
 
-    def create_skill_row(self, index, data):
-        row = ctk.CTkFrame(self.skill_container, fg_color="transparent")
-        row.pack(fill="x", pady=2)
-        row.grid_columnconfigure((0, 1, 2, 3, 4, 5), weight=1)
-        enabled = ctk.BooleanVar(value=data["en"])
-        key = ctk.StringVar(value=data["key"])
-        cooldown = ctk.StringVar(value=str(data["cooldown"]))
-        min_sp = ctk.StringVar(value=str(data["min_sp"]))
-        target_only = ctk.BooleanVar(value=data["target_only"])
-        for variable in (enabled, key, cooldown, min_sp, target_only):
-            self.watch_config_var(variable)
-        ctk.CTkSwitch(row, text="", variable=enabled, width=30, switch_width=28, switch_height=14).grid(row=0, column=0)
-        ctk.CTkEntry(row, textvariable=key, width=45, justify="center", height=22).grid(row=0, column=1, padx=2)
-        ctk.CTkEntry(row, textvariable=cooldown, width=52, justify="center", height=22).grid(row=0, column=2, padx=2)
-        ctk.CTkEntry(row, textvariable=min_sp, width=45, justify="center", height=22).grid(row=0, column=3, padx=2)
-        ctk.CTkCheckBox(row, text="", variable=target_only, width=24).grid(row=0, column=4)
-        ctk.CTkButton(row, text="X", width=22, height=22, fg_color="#ff4c4c", hover_color="#cc0000", command=lambda idx=index: self.delete_skill_row(idx)).grid(row=0, column=5)
-        self.skill_widgets.append({
-            "en": enabled,
-            "key": key,
-            "cooldown": cooldown,
-            "min_sp": min_sp,
-            "target_only": target_only,
-        })
-
-    def save_skills_to_list(self):
-        self.skills_list = [{
-            "en": widget["en"].get(),
-            "key": widget["key"].get().strip().lower(),
-            "cooldown": widget["cooldown"].get().strip(),
-            "min_sp": widget["min_sp"].get().strip(),
-            "target_only": widget["target_only"].get(),
-        } for widget in self.skill_widgets]
-
-    def add_new_skill_row(self):
-        self.save_skills_to_list()
-        self.skills_list.append({"key": "", "cooldown": "1.0", "min_sp": "10", "target_only": True, "en": True})
-        self.render_skills()
-
-    def delete_skill_row(self, index):
-        self.save_skills_to_list()
-        if 0 <= index < len(self.skills_list):
-            self.skills_list.pop(index)
-        self.render_skills()
-        self.schedule_config_save()
-
     def render_potions(self):
         for widget in self.pot_container.winfo_children(): widget.destroy()
         self.potion_widgets.clear()
@@ -868,11 +862,11 @@ class BotApp(ctk.CTk):
         en_var = ctk.BooleanVar(value=data["en"]); type_var = ctk.StringVar(value=data["type"]); pct_var = ctk.StringVar(value=str(data["pct"])); key_var = ctk.StringVar(value=data["key"]); del_var = ctk.StringVar(value=str(data["dly"]))
         for variable in (en_var, type_var, pct_var, key_var, del_var): self.watch_config_var(variable)
         ctk.CTkSwitch(f, text="", variable=en_var, width=30, switch_width=28, switch_height=14).grid(row=0, column=0)
-        ctk.CTkComboBox(f, values=["HP", "SP"], variable=type_var, width=60, height=22).grid(row=0, column=1, padx=2)
-        ctk.CTkEntry(f, textvariable=pct_var, width=45, justify="center", height=22).grid(row=0, column=2, padx=2)
-        ctk.CTkEntry(f, textvariable=key_var, width=45, justify="center", height=22).grid(row=0, column=3, padx=2)
-        ctk.CTkEntry(f, textvariable=del_var, width=55, justify="center", height=22).grid(row=0, column=4, padx=2)
-        ctk.CTkButton(f, text="X", width=22, height=22, fg_color="#ff4c4c", hover_color="#cc0000", command=lambda idx=index: self.delete_potion_row(idx)).grid(row=0, column=5)
+        ctk.CTkComboBox(f, values=["HP", "SP"], variable=type_var, width=60, height=26, corner_radius=6).grid(row=0, column=1, padx=2)
+        ctk.CTkEntry(f, textvariable=pct_var, width=48, height=26, corner_radius=6, justify="center").grid(row=0, column=2, padx=2)
+        ctk.CTkEntry(f, textvariable=key_var, width=48, height=26, corner_radius=6, justify="center").grid(row=0, column=3, padx=2)
+        ctk.CTkEntry(f, textvariable=del_var, width=55, height=26, corner_radius=6, justify="center").grid(row=0, column=4, padx=2)
+        ctk.CTkButton(f, text="✕", width=26, height=26, corner_radius=6, font=("Arial", 12, "bold"), fg_color="#cc3333", hover_color="#aa0000", command=lambda idx=index: self.delete_potion_row(idx)).grid(row=0, column=5)
         self.potion_widgets.append({"en": en_var, "type": type_var, "pct": pct_var, "key": key_var, "del": del_var})
     def add_new_potion_row(self): self.save_potions_to_list(); self.potions_list.append({"type": "HP", "pct": "50", "key": "", "dly": "50", "en": True}); self.render_potions()
     def delete_potion_row(self, index): self.save_potions_to_list(); 0 <= index < len(self.potions_list) and self.potions_list.pop(index); self.render_potions(); self.schedule_config_save()
@@ -918,15 +912,17 @@ class BotApp(ctk.CTk):
         self.lbl_hotkeys.configure(text=f"📌 Hotkey หลัก:\n• [{self.hk_master.upper()}] เริ่ม/หยุด ทำงานทั้งหมด (Master Toggle)")
         
     def add_buff_ui_row(self, k, cooldown, cast_delay="0.5"):
-        r = ctk.CTkFrame(self.buff_rows_container, fg_color="transparent"); r.pack(fill="x", pady=2)
+        r = ctk.CTkFrame(self.buff_rows_container, fg_color="transparent")
+        r.pack(fill="x", pady=2)
+        r.grid_columnconfigure((0, 1, 2, 3), weight=1)
         kv = ctk.StringVar(value=k)
         cooldown_var = ctk.StringVar(value=cooldown)
         delay_var = ctk.StringVar(value=cast_delay)
         self.watch_config_var(kv); self.watch_config_var(cooldown_var); self.watch_config_var(delay_var)
-        ctk.CTkLabel(r, text="ปุ่ม:").pack(side="left", padx=5); ctk.CTkEntry(r, textvariable=kv, width=50, justify="center").pack(side="left", padx=5)
-        ctk.CTkLabel(r, text="CD:").pack(side="left", padx=(3, 1)); ctk.CTkEntry(r, textvariable=cooldown_var, width=55, justify="center").pack(side="left", padx=2)
-        ctk.CTkLabel(r, text="รอ:").pack(side="left", padx=(3, 1)); ctk.CTkEntry(r, textvariable=delay_var, width=45, justify="center").pack(side="left", padx=2)
-        ctk.CTkButton(r, text="ลบ", width=40, fg_color="#CC0000", command=lambda f=r: self.remove_buff_ui_row(f)).pack(side="right", padx=5)
+        ctk.CTkEntry(r, textvariable=kv, width=55, height=26, corner_radius=6, justify="center").grid(row=0, column=0, padx=2)
+        ctk.CTkEntry(r, textvariable=cooldown_var, width=55, height=26, corner_radius=6, justify="center").grid(row=0, column=1, padx=2)
+        ctk.CTkEntry(r, textvariable=delay_var, width=55, height=26, corner_radius=6, justify="center").grid(row=0, column=2, padx=2)
+        ctk.CTkButton(r, text="✕", width=26, height=26, corner_radius=6, font=("Arial", 12, "bold"), fg_color="#cc3333", hover_color="#aa0000", command=lambda f=r: self.remove_buff_ui_row(f)).grid(row=0, column=3)
         self.buff_ui_rows.append({
             'frame': r,
             'key_var': kv,
@@ -945,7 +941,7 @@ class BotApp(ctk.CTk):
         variables = (
             self.var_game_title, self.var_offset, self.var_stop_on_death,
             self.var_yolo_en, self.var_buff_en, self.var_pot_en,
-            self.var_skill_rotation, self.var_attack_click,
+            self.var_attack_click,
             self.var_attack_interval, self.var_rare_action, self.var_rare_key,
             self.var_mouse_device, self.var_keyboard_device,
             self.var_conf_monster, self.var_conf_rare, self.var_hk_master,
@@ -969,10 +965,8 @@ class BotApp(ctk.CTk):
             return
         if self._config_save_job is not None:
             self.after_cancel(self._config_save_job)
-        if hasattr(self, "lbl_potion_save_status"):
-            self.lbl_potion_save_status.configure(
-                text="กำลังบันทึก...", text_color="#FFCC66"
-            )
+        for lbl in self.save_status_labels:
+            lbl.configure(text="กำลังบันทึก...", text_color="#FFCC66")
         self._config_save_job = self.after(700, self.autosave_config)
 
     def autosave_config(self):
@@ -988,7 +982,6 @@ class BotApp(ctk.CTk):
             'YoloEnabled': str(self.var_yolo_en.get()),
             'BuffEnabled': str(self.var_buff_en.get()),
             'PotionEnabled': str(self.var_pot_en.get()),
-            'SkillRotationEnabled': str(self.var_skill_rotation.get()),
             'AttackClick': str(self.var_attack_click.get()),
             'AttackIntervalSec': self.var_attack_interval.get().strip(),
             'RareItemAction': self.var_rare_action.get().strip(),
@@ -1045,44 +1038,121 @@ class BotApp(ctk.CTk):
             if k and cooldown:
                 config['AUTO_BUFF_ITEM'][k] = f"{cooldown},{cast_delay or '0.5'}"
 
-        self.save_skills_to_list()
-        if 'SKILL_ROTATION' in config:
-            config.remove_section('SKILL_ROTATION')
-        config.add_section('SKILL_ROTATION')
-        for index, skill in enumerate(self.skills_list):
-            if not skill['key']:
-                continue
-            config['SKILL_ROTATION'][str(index)] = (
-                f"{skill['key']},{skill['cooldown']},{skill['min_sp']},"
-                f"{skill['target_only']},{skill['en']}"
-            )
-            
         try:
             save_profile(config, config_file)
         except OSError as error:
             print(f">> Config save failed ({config_file}): {error}")
-            if hasattr(self, "lbl_potion_save_status"):
-                self.lbl_potion_save_status.configure(
+            for lbl in self.save_status_labels:
+                lbl.configure(
                     text="บันทึกไม่สำเร็จ กรุณาดู System Log",
                     text_color="#FF6666",
                 )
             if not silent:
-                self.btn_save.configure(text="Save failed", fg_color="#FF3333")
+                for btn, _ in self.save_buttons:
+                    btn.configure(text="Save failed", fg_color="#FF3333")
             return False
         self.update_runtime_vars(); self.update_hotkey_display() 
-        if hasattr(self, "lbl_potion_save_status"):
-            self.lbl_potion_save_status.configure(
+        for lbl in self.save_status_labels:
+            lbl.configure(
                 text=f"บันทึก {self.active_profile} แล้ว",
                 text_color="#66CC88",
             )
         
         if not silent:
-            self.btn_save.configure(text="✅ บันทึกสำเร็จ!", fg_color="green")
-            self.after(2000, lambda: self.btn_save.configure(text="💾 บันทึกการตั้งค่า (Save)", fg_color=["#3B8ED0", "#1F6AA5"]))
+            for btn, default_text in self.save_buttons:
+                btn.configure(text="✅ บันทึกสำเร็จ!", fg_color="green")
+                self.after(2000, lambda b=btn, t=default_text: b.configure(text=t, fg_color="#1F6AA5"))
             print(f">> 💾 บันทึกข้อมูลลง {self.active_profile} สำเร็จ!")
 
         print(f">> Config file: {config_file}")
         return True
+
+    def start_hotkey_record(self):
+        if self._recording_hotkey:
+            self.stop_hotkey_record()
+            return
+        self._recording_hotkey = True
+        self.btn_record_hotkey.configure(
+            text="🔴 กดปุ่ม... (ESC)",
+            fg_color="#B71C1C",
+            hover_color="#8E0000",
+        )
+        self._hotkey_bind_id = self.bind("<KeyPress>", self._on_hotkey_record_keypress, add="+")
+        self.focus_force()
+
+    def stop_hotkey_record(self):
+        self._recording_hotkey = False
+        if self._hotkey_bind_id is not None:
+            try:
+                self.unbind("<KeyPress>", self._hotkey_bind_id)
+            except Exception:
+                pass
+            self._hotkey_bind_id = None
+        if hasattr(self, "btn_record_hotkey"):
+            self.btn_record_hotkey.configure(
+                text="🎯 กดเพื่อบันทึก",
+                fg_color="#2B5B84",
+                hover_color="#1F4566",
+            )
+
+    def _resolve_tk_key_name(self, event):
+        keysym = (event.keysym or "").strip()
+        ignored = {
+            "Control_L", "Control_R", "Shift_L", "Shift_R",
+            "Alt_L", "Alt_R", "Win_L", "Win_R", "Super_L", "Super_R",
+        }
+        if keysym in ignored:
+            return None
+        special_map = {
+            "Return": "enter",
+            "space": "space",
+            "BackSpace": "backspace",
+            "Tab": "tab",
+            "Delete": "delete",
+            "Insert": "insert",
+            "Home": "home",
+            "End": "end",
+            "Prior": "page up",
+            "Next": "page down",
+            "Up": "up",
+            "Down": "down",
+            "Left": "left",
+            "Right": "right",
+            "Escape": "esc",
+        }
+        if keysym in special_map:
+            return special_map[keysym]
+        if keysym != "??" and keysym.isascii():
+            return keysym.lower()
+        code = getattr(event, "keycode", 0)
+        if 48 <= code <= 57:
+            return chr(code)
+        if 65 <= code <= 90:
+            return chr(code).lower()
+        if 112 <= code <= 123:
+            return f"f{code - 111}"
+        return None
+
+    def _on_hotkey_record_keypress(self, event):
+        if not self._recording_hotkey:
+            return None
+        key_name = self._resolve_tk_key_name(event)
+        if key_name is None:
+            return "break"
+        mods = []
+        if event.state & 0x0004:
+            mods.append("ctrl")
+        if (event.state & 0x20008) or keyboard.is_pressed("alt"):
+            mods.append("alt")
+        if event.state & 0x0001:
+            mods.append("shift")
+        if key_name == "esc" and not mods:
+            self.stop_hotkey_record()
+            return "break"
+        combo = "+".join(mods + [key_name])
+        self.var_hk_master.set(combo)
+        self.stop_hotkey_record()
+        return "break"
 
     def check_key_pressed(self, k):
         try: return k and keyboard.is_pressed(k)
@@ -1091,6 +1161,10 @@ class BotApp(ctk.CTk):
     def hotkey_listener(self):
         was_pressed = False
         while not self.shutdown_event.is_set():
+            if self._recording_hotkey:
+                was_pressed = False
+                time.sleep(0.05)
+                continue
             is_pressed = self.check_key_pressed(self.hk_master)
             if is_pressed and not was_pressed:
                 self.after(0, self.toggle_master)
@@ -1250,14 +1324,12 @@ class BotApp(ctk.CTk):
             "bot": self.run_started_at,
             "buff": self.run_started_at,
             "potion": self.run_started_at,
-            "skill": self.run_started_at,
         }
-        self.worker_errors = {"bot": 0, "buff": 0, "potion": 0, "skill": 0}
+        self.worker_errors = {"bot": 0, "buff": 0, "potion": 0}
         self.worker_error_times = {
             "bot": deque(),
             "buff": deque(),
             "potion": deque(),
-            "skill": deque(),
             "input": deque(),
         }
         self.lbl_status_main.configure(text="Status: running", text_color="#55FF55")
@@ -1266,7 +1338,6 @@ class BotApp(ctk.CTk):
             threading.Thread(target=self.bot_main_loop, args=(self.run_event,), daemon=True),
             threading.Thread(target=self.buff_loop, args=(self.run_event,), daemon=True),
             threading.Thread(target=self.potion_loop, args=(self.run_event,), daemon=True),
-            threading.Thread(target=self.skill_rotation_loop, args=(self.run_event,), daemon=True),
         ]
         if self.watchdog_enabled:
             self.worker_threads.append(
@@ -1574,38 +1645,6 @@ class BotApp(ctk.CTk):
                 self.record_worker_error("buff", error)
                 time.sleep(0.2)
 
-    def skill_rotation_loop(self, run_event):
-        last_cast = {}
-        last_global_cast = 0.0
-        while not run_event.is_set():
-            try:
-                time.sleep(0.05)
-                self.touch_worker("skill")
-                if (
-                    not self.skill_rotation_enabled
-                    or self.buff_cast_event.is_set()
-                    or not game_is_active(self.game_title)
-                ):
-                    continue
-                with self.vitals_lock:
-                    sp_percent = self.latest_vitals["sp"]
-                now = time.monotonic()
-                if now - last_global_cast < 0.15:
-                    continue
-                action = select_due_skill(
-                    list(self.skills_list), sp_percent, self.combat_active, last_cast, now
-                )
-                if not action:
-                    continue
-                _, skill, tracker_key = action
-                if self.human_press(skill["key"], action_kind="skill"):
-                    last_cast[tracker_key] = time.monotonic()
-                    last_global_cast = last_cast[tracker_key]
-                    print(f">> Skill rotation: [{skill['key'].upper()}]")
-            except Exception as error:
-                self.record_worker_error("skill", error)
-                time.sleep(0.2)
-
     def capture_alert_screenshot(self):
         try:
             monitor = self.get_window_rect()
@@ -1673,7 +1712,7 @@ class BotApp(ctk.CTk):
                     now,
                     {
                         worker_name: self.worker_heartbeats.get(worker_name, self.run_started_at)
-                        for worker_name in ("bot", "buff", "potion", "skill")
+                        for worker_name in ("bot", "buff", "potion")
                     },
                     self.worker_errors,
                     self.watchdog_worker_timeout,
