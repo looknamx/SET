@@ -36,7 +36,6 @@ from bot_utils import (
 )
 from config_manager import (
     get_config_dir,
-    load_master,
     load_profile,
     migrate_legacy_config,
     save_profile,
@@ -142,7 +141,7 @@ class BotApp(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title(f"AI looknam Promax v{CURRENT_VERSION}")
-        self.geometry("600x780") 
+        self.geometry("540x610") 
         self.resizable(False, False)
 
         self.running = False
@@ -156,8 +155,6 @@ class BotApp(ctk.CTk):
         self.save_status_labels = []
         self._recording_hotkey = False
         self._hotkey_bind_id = None
-        self.ui_scale = 1.0 
-        self.active_profile = "Profile 1"
         self._log_times = {}
         self.release_manifest = {}
         self.model_manifest = {}
@@ -179,11 +176,6 @@ class BotApp(ctk.CTk):
         self._config_save_job = None
         self._loading_ui = False
 
-        self.load_master_config()
-        
-        ctk.set_widget_scaling(self.ui_scale)
-        ctk.set_window_scaling(self.ui_scale)
-        
         self.load_config_file()
         self.build_ui()
         self.bind_config_autosave()
@@ -193,21 +185,9 @@ class BotApp(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(100, self.init_bot_systems)
 
-    def load_master_config(self):
-        self.master_file = config_path('master.ini')
-        self.master_cfg, backup_path = load_master(self.master_file)
-        if backup_path:
-            print(f">> Invalid master config was backed up to: {backup_path}")
-        self.ui_scale = clamp_float(self.master_cfg['GLOBAL'].get('UIScale', '1.0'), 1.0, 0.75, 1.0)
-        self.active_profile = self.master_cfg['GLOBAL'].get('ActiveProfile', 'Profile 1')
-        if self.active_profile not in ('Profile 1', 'Profile 2', 'Profile 3'):
-            self.active_profile = 'Profile 1'
-            self.master_cfg['GLOBAL']['ActiveProfile'] = self.active_profile
-            save_profile(self.master_cfg, self.master_file)
-
     def load_config_file(self):
         global config, config_file
-        config_file = config_path(f"config_{self.active_profile.replace(' ', '_')}.ini")
+        config_file = config_path("config_Profile_1.ini")
         config, backup_path = load_profile(config_file)
         if backup_path:
             print(f">> Invalid config was backed up to: {backup_path}")
@@ -407,7 +387,7 @@ class BotApp(ctk.CTk):
             if img is not None and img.shape[2] == 4: self.template_dead = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
             else: self.template_dead = img
             self.lbl_status_main.configure(text="สถานะ: 🟢 พร้อมใช้งาน", text_color="white")
-            print(f"✅ โหลด AI สำเร็จ! (โหลดข้อมูลจาก: {self.active_profile})")
+            print("✅ โหลด AI สำเร็จ!")
             self.after(2000, lambda: self.check_for_updates(silent=True))
         except Exception as e:
             self.lbl_status_main.configure(text="สถานะ: 🔴 โหลด AI ล้มเหลว", text_color="red")
@@ -457,22 +437,6 @@ class BotApp(ctk.CTk):
             print(f"❌ Error AI: {e}")
             self.after(3000, lambda: self.btn_force_ai.configure(text="🔄 บังคับอัปเดตโมเดล AI (best.pt)", fg_color="#8B0000", state="normal", hover_color="#6B0000"))
 
-    def on_profile_change(self, choice):
-        if self.running:
-            self.toggle_master()
-            print(">> 🛑 หยุดการทำงานอัตโนมัติ เพื่อสลับโปรไฟล์")
-            
-        if not self.save_config(silent=True):
-            self.profile_var.set(self.active_profile)
-            return
-        self.active_profile = choice
-        self.master_cfg['GLOBAL']['ActiveProfile'] = self.active_profile
-        save_profile(self.master_cfg, self.master_file)
-        
-        self.load_config_file() 
-        self.refresh_ui_vars()  
-        print(f">> 🔄 สลับและโหลดการตั้งค่าของ [{self.active_profile}] สำเร็จ!")
-
     def refresh_ui_vars(self):
         self._loading_ui = True
         self.var_game_title.set(self.game_title)
@@ -491,9 +455,7 @@ class BotApp(ctk.CTk):
         self.var_rare_key.set(self.rare_item_key)
         self.var_mouse_device.set(self.mouse_device)
         self.var_keyboard_device.set(self.keyboard_device)
-        self.toggle_yolo_switch()
-        self.toggle_buff_switch()
-        self.toggle_pot_switch()
+        self.sync_status_indicators()
         
         self.var_enable_teleport.set(self.enable_teleport)
         self.var_teleport_mode.set(self.teleport_mode)
@@ -524,14 +486,6 @@ class BotApp(ctk.CTk):
         self.update_hotkey_display()
         self._loading_ui = False
 
-    def set_ui_scale(self, scale_val):
-        self.ui_scale = scale_val
-        ctk.set_widget_scaling(scale_val)
-        ctk.set_window_scaling(scale_val)
-        self.master_cfg['GLOBAL']['UIScale'] = str(scale_val)
-        save_profile(self.master_cfg, self.master_file)
-        print(f">> 📏 ปรับขนาดหน้าจอเป็น: {int(scale_val*100)}%")
-
     def select_tab(self, tab_key):
         if tab_key not in self.tab_pages:
             return
@@ -558,38 +512,26 @@ class BotApp(ctk.CTk):
         btn = ctk.CTkButton(
             footer,
             text=default_text,
-            height=38,
-            font=("Arial", 14, "bold"),
+            height=34,
+            font=("Arial", 13, "bold"),
             fg_color="#1F6AA5",
             hover_color="#195788",
             command=self.save_config,
         )
-        btn.pack(fill="x", padx=12, pady=8)
+        btn.pack(fill="x", padx=10, pady=6)
         self.save_buttons.append((btn, default_text))
         return btn
 
     def build_ui(self):
         self.main_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self.main_frame.pack(fill="both", expand=True, padx=10, pady=(10, 8))
-
-        self.header_frame = ctk.CTkFrame(self.main_frame, fg_color="transparent", height=32)
-        self.header_frame.pack(fill="x", side="top", pady=(0, 8))
-        
-        self.profile_var = ctk.StringVar(value=self.active_profile)
-        self.profile_menu = ctk.CTkComboBox(self.header_frame, values=["Profile 1", "Profile 2", "Profile 3"], variable=self.profile_var, width=130, command=self.on_profile_change)
-        self.profile_menu.pack(side="left", padx=2)
-        
-        self.scale_frame = ctk.CTkFrame(self.header_frame, fg_color="transparent")
-        self.scale_frame.pack(side="right")
-        ctk.CTkButton(self.scale_frame, text="a", width=26, height=26, fg_color="#333333", hover_color="#444444", command=lambda: self.set_ui_scale(0.75)).pack(side="left", padx=2)
-        ctk.CTkButton(self.scale_frame, text="A", width=26, height=26, fg_color="#333333", hover_color="#444444", command=lambda: self.set_ui_scale(1.0)).pack(side="left", padx=2)
+        self.main_frame.pack(fill="both", expand=True, padx=8, pady=(8, 6))
 
         self.workspace_frame = ctk.CTkFrame(self.main_frame, fg_color="transparent")
         self.workspace_frame.pack(fill="both", expand=True)
 
-        # Left icon-only sidebar with hover tooltips
-        self.sidebar_frame = ctk.CTkFrame(self.workspace_frame, width=62, fg_color="#181A1F", corner_radius=10)
-        self.sidebar_frame.pack(side="left", fill="y", padx=(0, 8))
+        # Left icon-only sidebar
+        self.sidebar_frame = ctk.CTkFrame(self.workspace_frame, width=54, fg_color="#181A1F", corner_radius=10)
+        self.sidebar_frame.pack(side="left", fill="y", padx=(0, 6))
         self.sidebar_frame.pack_propagate(False)
 
         self.content_frame = ctk.CTkFrame(self.workspace_frame, fg_color="#20232A", corner_radius=10)
@@ -613,21 +555,21 @@ class BotApp(ctk.CTk):
             btn = ctk.CTkButton(
                 self.sidebar_frame,
                 text=icon,
-                width=46,
-                height=44,
+                width=42,
+                height=38,
                 anchor="center",
                 corner_radius=8,
-                font=("Arial", 20),
+                font=("Arial", 18),
                 fg_color="transparent",
                 hover_color="#262A33",
                 text_color="#C8CED8",
                 command=lambda k=key: self.select_tab(k),
             )
-            btn.pack(padx=8, pady=(10 if idx == 0 else 4, 4))
+            btn.pack(padx=6, pady=(8 if idx == 0 else 3, 3))
             self.tab_buttons[key] = btn
 
             page = ctk.CTkFrame(self.content_frame, fg_color="transparent")
-            page.grid(row=0, column=0, sticky="nsew", padx=6, pady=6)
+            page.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
             self.tab_pages[key] = page
 
         self.tab_main = self.tab_pages["main"]
@@ -642,30 +584,30 @@ class BotApp(ctk.CTk):
         self.var_pot_en = ctk.BooleanVar(value=self.potion_enabled)
 
         sw_frame = ctk.CTkFrame(self.tab_main, fg_color="#181A1F", corner_radius=8)
-        sw_frame.pack(side="top", fill="x", padx=10, pady=(8, 12))
+        sw_frame.pack(side="top", fill="x", padx=8, pady=(4, 8))
         
-        ctk.CTkSwitch(sw_frame, text="ตาวิเศษ (YOLO)", variable=self.var_yolo_en, command=self.toggle_yolo_switch, font=("Arial", 12)).pack(side="left", expand=True, pady=10, padx=6)
-        ctk.CTkSwitch(sw_frame, text="ออโต้บัพ", variable=self.var_buff_en, command=self.toggle_buff_switch, font=("Arial", 12)).pack(side="left", expand=True, pady=10, padx=6)
-        ctk.CTkSwitch(sw_frame, text="ปั้มยา", variable=self.var_pot_en, command=self.toggle_pot_switch, font=("Arial", 12)).pack(side="left", expand=True, pady=10, padx=6)
+        ctk.CTkSwitch(sw_frame, text="ตาวิเศษ (YOLO)", variable=self.var_yolo_en, command=self.toggle_yolo_switch, font=("Arial", 12)).pack(side="left", expand=True, pady=7, padx=4)
+        ctk.CTkSwitch(sw_frame, text="ออโต้บัพ", variable=self.var_buff_en, command=self.toggle_buff_switch, font=("Arial", 12)).pack(side="left", expand=True, pady=7, padx=4)
+        ctk.CTkSwitch(sw_frame, text="ปั้มยา", variable=self.var_pot_en, command=self.toggle_pot_switch, font=("Arial", 12)).pack(side="left", expand=True, pady=7, padx=4)
 
-        ctk.CTkLabel(self.tab_main, text="System Log (ประวัติการทำงาน)", font=("Arial", 14, "bold"), text_color="#A0A0A0").pack(side="top", anchor="w", padx=14, pady=(0, 5))
-        self.log_textbox = ctk.CTkTextbox(self.tab_main, height=340, fg_color="#000000", text_color="#00FF00", font=("Consolas", 12))
-        self.log_textbox.pack(side="top", fill="both", expand=True, padx=14, pady=5)
-        self.lbl_hotkeys = ctk.CTkLabel(self.tab_main, text="", font=("Arial", 13), text_color="#888888", justify="left")
-        self.lbl_hotkeys.pack(side="top", pady=(10, 10))
+        ctk.CTkLabel(self.tab_main, text="System Log (ประวัติการทำงาน)", font=("Arial", 13, "bold"), text_color="#A0A0A0").pack(side="top", anchor="w", padx=10, pady=(0, 3))
+        self.log_textbox = ctk.CTkTextbox(self.tab_main, height=220, fg_color="#000000", text_color="#00FF00", font=("Consolas", 11))
+        self.log_textbox.pack(side="top", fill="both", expand=True, padx=10, pady=3)
+        self.lbl_hotkeys = ctk.CTkLabel(self.tab_main, text="", font=("Arial", 12), text_color="#888888", justify="left")
+        self.lbl_hotkeys.pack(side="top", pady=(6, 6))
         self.btn_preflight = ctk.CTkButton(
             self.tab_main,
             text="ตรวจสอบระบบ",
-            width=180,
-            height=30,
+            width=170,
+            height=28,
             fg_color="#2E7D32",
             hover_color="#256528",
             command=self.run_preflight_ui,
         )
-        self.btn_preflight.pack(side="top", pady=(0, 8))
+        self.btn_preflight.pack(side="top", pady=(0, 5))
         self.update_hotkey_display() 
-        self.btn_update = ctk.CTkButton(self.tab_main, text="🔄 ตรวจสอบเวอร์ชันใหม่", width=180, height=30, fg_color="#3B8ED0", command=self.check_for_updates)
-        self.btn_update.pack(side="bottom", pady=(0, 14))
+        self.btn_update = ctk.CTkButton(self.tab_main, text="🔄 ตรวจสอบเวอร์ชันใหม่", width=170, height=28, fg_color="#3B8ED0", command=self.check_for_updates)
+        self.btn_update.pack(side="bottom", pady=(0, 8))
 
         # ==================== Shared Config Variables ====================
         self.var_game_title = ctk.StringVar(value=self.game_title); self.var_offset = ctk.StringVar(value=str(self.offset_px))
@@ -826,21 +768,22 @@ class BotApp(ctk.CTk):
         self._create_save_footer(self.tab_potion, "💾 บันทึกการตั้งค่ายา & บัพ (Save)", include_status=True)
 
         # ==================== TAB 5: กล้อง (YOLO) ====================
-        ctk.CTkLabel(self.tab_camera, text="Live Preview", font=("Arial", 20, "bold")).pack(pady=15)
-        self.camera_label = ctk.CTkLabel(self.tab_camera, text="[รอการเชื่อมต่อภาพจากเกม]", width=440, height=340, fg_color="#1E1E1E", corner_radius=10)
-        self.camera_label.pack(pady=10)
+        ctk.CTkLabel(self.tab_camera, text="Live Preview", font=("Arial", 18, "bold")).pack(pady=10)
+        self.camera_label = ctk.CTkLabel(self.tab_camera, text="[รอการเชื่อมต่อภาพจากเกม]", width=410, height=280, fg_color="#1E1E1E", corner_radius=10)
+        self.camera_label.pack(pady=8)
 
         self.select_tab("main")
 
         # ==================== Status Bar ====================
-        self.status_bar = ctk.CTkFrame(self, height=35, fg_color="#111111", corner_radius=0)
+        self.status_bar = ctk.CTkFrame(self, height=30, fg_color="#111111", corner_radius=0)
         self.status_bar.pack(fill="x", side="bottom")
-        self.lbl_yolo_ind = ctk.CTkLabel(self.status_bar, text="👁️ เปิด", font=("Arial", 12), text_color="#00FFCC"); self.lbl_yolo_ind.pack(side="left", padx=8, pady=2)
-        self.lbl_buff_ind = ctk.CTkLabel(self.status_bar, text="💪 เปิด", font=("Arial", 12), text_color="#FFD700"); self.lbl_buff_ind.pack(side="left", padx=8, pady=2)
-        self.lbl_pot_ind = ctk.CTkLabel(self.status_bar, text="💊 เปิด", font=("Arial", 12), text_color="#FF6666"); self.lbl_pot_ind.pack(side="left", padx=8, pady=2)
-        self.lbl_hp_status = ctk.CTkLabel(self.status_bar, text="HP: --%", font=("Arial", 12, "bold"), text_color="#FF6666"); self.lbl_hp_status.pack(side="left", padx=10, pady=2)
-        self.lbl_sp_status = ctk.CTkLabel(self.status_bar, text="SP: --%", font=("Arial", 12, "bold"), text_color="#66B2FF"); self.lbl_sp_status.pack(side="left", padx=10, pady=2)
-        self.lbl_status_main = ctk.CTkLabel(self.status_bar, text="สถานะ: รอโหลด...", font=("Arial", 12, "bold"), text_color="orange"); self.lbl_status_main.pack(side="right", padx=10, pady=2)
+        self.lbl_yolo_ind = ctk.CTkLabel(self.status_bar, text="👁️ เปิด", font=("Arial", 11), text_color="#00FFCC"); self.lbl_yolo_ind.pack(side="left", padx=6, pady=2)
+        self.lbl_buff_ind = ctk.CTkLabel(self.status_bar, text="💪 เปิด", font=("Arial", 11), text_color="#FFD700"); self.lbl_buff_ind.pack(side="left", padx=6, pady=2)
+        self.lbl_pot_ind = ctk.CTkLabel(self.status_bar, text="💊 เปิด", font=("Arial", 11), text_color="#FF6666"); self.lbl_pot_ind.pack(side="left", padx=6, pady=2)
+        self.lbl_hp_status = ctk.CTkLabel(self.status_bar, text="HP: --%", font=("Arial", 11, "bold"), text_color="#FF6666"); self.lbl_hp_status.pack(side="left", padx=6, pady=2)
+        self.lbl_sp_status = ctk.CTkLabel(self.status_bar, text="SP: --%", font=("Arial", 11, "bold"), text_color="#66B2FF"); self.lbl_sp_status.pack(side="left", padx=6, pady=2)
+        self.lbl_status_main = ctk.CTkLabel(self.status_bar, text="สถานะ: รอโหลด...", font=("Arial", 11, "bold"), text_color="orange"); self.lbl_status_main.pack(side="right", padx=8, pady=2)
+        self.sync_status_indicators()
 
     def render_buffs(self):
         if not hasattr(self, "buff_rows_container"):
@@ -1054,7 +997,7 @@ class BotApp(ctk.CTk):
         self.update_runtime_vars(); self.update_hotkey_display() 
         for lbl in self.save_status_labels:
             lbl.configure(
-                text=f"บันทึก {self.active_profile} แล้ว",
+                text="บันทึกการตั้งค่าแล้ว",
                 text_color="#66CC88",
             )
         
@@ -1062,7 +1005,7 @@ class BotApp(ctk.CTk):
             for btn, default_text in self.save_buttons:
                 btn.configure(text="✅ บันทึกสำเร็จ!", fg_color="green")
                 self.after(2000, lambda b=btn, t=default_text: b.configure(text=t, fg_color="#1F6AA5"))
-            print(f">> 💾 บันทึกข้อมูลลง {self.active_profile} สำเร็จ!")
+            print(">> 💾 บันทึกการตั้งค่าสำเร็จ!")
 
         print(f">> Config file: {config_file}")
         return True
@@ -1352,22 +1295,38 @@ class BotApp(ctk.CTk):
         else:
             self.start_bot()
 
-    def toggle_yolo_switch(self): 
+    def sync_status_indicators(self):
         self.yolo_enabled = self.var_yolo_en.get()
-        self.lbl_yolo_ind.configure(text="👁️ เปิด" if self.yolo_enabled else "👁️ ปิด", text_color="#00FFCC" if self.yolo_enabled else "#7A7A7A")
-        print(f">> 👁️ ตาวิเศษ (YOLO): {'ON' if self.yolo_enabled else 'OFF'}")
-        if not self.yolo_enabled:
-            blank = Image.new("RGB", (420, 320), (30, 30, 30)); ctk_b = ctk.CTkImage(light_image=blank, dark_image=blank, size=(420, 320))
-            self.camera_label.configure(image=ctk_b, text="❌ ตาวิเศษถูกปิดการทำงาน"); self.camera_label.image = ctk_b 
-
-    def toggle_buff_switch(self): 
         self.buff_enabled = self.var_buff_en.get()
-        self.lbl_buff_ind.configure(text="💪 เปิด" if self.buff_enabled else "💪 ปิด", text_color="#FFD700" if self.buff_enabled else "#7A7A7A")
+        self.potion_enabled = self.var_pot_en.get()
+        self.lbl_yolo_ind.configure(
+            text="👁️ เปิด" if self.yolo_enabled else "👁️ ปิด",
+            text_color="#00FFCC" if self.yolo_enabled else "#7A7A7A",
+        )
+        self.lbl_buff_ind.configure(
+            text="💪 เปิด" if self.buff_enabled else "💪 ปิด",
+            text_color="#FFD700" if self.buff_enabled else "#7A7A7A",
+        )
+        self.lbl_pot_ind.configure(
+            text="💊 เปิด" if self.potion_enabled else "💊 ปิด",
+            text_color="#FF6666" if self.potion_enabled else "#7A7A7A",
+        )
+        if not self.yolo_enabled and hasattr(self, "camera_label"):
+            blank = Image.new("RGB", (410, 280), (30, 30, 30))
+            ctk_b = ctk.CTkImage(light_image=blank, dark_image=blank, size=(410, 280))
+            self.camera_label.configure(image=ctk_b, text="❌ ตาวิเศษถูกปิดการทำงาน")
+            self.camera_label.image = ctk_b
+
+    def toggle_yolo_switch(self):
+        self.sync_status_indicators()
+        print(f">> 👁️ ตาวิเศษ (YOLO): {'ON' if self.yolo_enabled else 'OFF'}")
+
+    def toggle_buff_switch(self):
+        self.sync_status_indicators()
         print(f">> 💪 ออโต้บัพ: {'ON' if self.buff_enabled else 'OFF'}")
 
-    def toggle_pot_switch(self): 
-        self.potion_enabled = self.var_pot_en.get()
-        self.lbl_pot_ind.configure(text="💊 เปิด" if self.potion_enabled else "💊 ปิด", text_color="#FF6666" if self.potion_enabled else "#7A7A7A")
+    def toggle_pot_switch(self):
+        self.sync_status_indicators()
         print(f">> 💊 ปั้มยา: {'ON' if self.potion_enabled else 'OFF'}")
 
     def _action_cancel_event(self):

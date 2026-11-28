@@ -4,8 +4,9 @@ from PyInstaller.utils.hooks import collect_all
 datas = [('dead_button.png', '.')]
 binaries = []
 hiddenimports = ['interception']
-tmp_ret = collect_all('interception')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+for pkg in ('interception', 'torchvision'):
+    tmp_ret = collect_all(pkg)
+    datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 
 a = Analysis(
