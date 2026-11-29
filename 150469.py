@@ -13,6 +13,7 @@ import customtkinter as ctk
 import gc
 import hashlib
 import requests
+import tkinter.filedialog as filedialog
 from datetime import datetime
 from collections import deque
 from PIL import Image
@@ -42,9 +43,7 @@ from config_manager import (
 )
 from updater import (
     download_app_update,
-    download_validated_model,
     fetch_latest_version,
-    fetch_model_manifest,
     fetch_release_manifest,
     is_newer_version,
     launch_updater,
@@ -58,7 +57,6 @@ from runtime_systems import (
     StuckRecoveryManager,
     evaluate_worker_health,
     get_due_buffs,
-    load_with_single_recovery,
     select_due_buff,
     select_potion_action,
 )
@@ -66,7 +64,7 @@ from runtime_systems import (
 # =========================================================
 # 🌟 ตั้งค่า Auto-Update 
 # =========================================================
-CURRENT_VERSION = "2.7.7"
+CURRENT_VERSION = "2.8.1"
 GITHUB_VERSION_URL = "https://raw.githubusercontent.com/looknamx/SET/main/version.txt"
 GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/looknamx/SET/main/release_manifest.json"
 GITHUB_MODEL_MANIFEST_URL = "https://raw.githubusercontent.com/looknamx/SET/main/model_manifest.json"
@@ -219,6 +217,7 @@ class BotApp(ctk.CTk):
         self.rare_item_key = config['GENERAL'].get('RareItemKey', '').strip().lower()
         self.mouse_device = config['GENERAL'].get('MouseDevice', 'Auto').strip()
         self.keyboard_device = config['GENERAL'].get('KeyboardDevice', 'Auto').strip()
+        self.model_path = config['GENERAL'].get('ModelPath', 'best.pt').strip() or 'best.pt'
         
         self.conf_monster = clamp_float(config['AI_CONFIDENCE'].get('ConfMonster', '0.4'), 0.4, 0.05, 1.0)
         self.conf_rare = clamp_float(config['AI_CONFIDENCE'].get('ConfRareItem', '0.8'), 0.8, 0.05, 1.0)
@@ -281,101 +280,61 @@ class BotApp(ctk.CTk):
                         "en": parts[4].strip().lower() == 'true'
                     })
 
-    def check_and_download_model(self):
-        model_file = app_path("best.pt")
-        try:
-            manifest = fetch_model_manifest(GITHUB_MODEL_MANIFEST_URL)
-            if is_newer_version(manifest["min_app_version"], CURRENT_VERSION):
-                raise ValueError(
-                    f"model requires app v{manifest['min_app_version']} or newer"
-                )
-            self.model_manifest = manifest
-            print(f">> Latest AI model: {manifest['model_version']}")
-        except Exception as e:
-            print(f">> Model manifest unavailable; using compatibility mode: {e}")
-        try:
-            self.release_manifest = fetch_release_manifest(GITHUB_MANIFEST_URL)
-        except Exception as e:
-            print(f">> Release manifest unavailable; using compatibility mode: {e}")
-        should_download = not os.path.exists(model_file)
-        if getattr(sys, "frozen", False) and not should_download and self._expected_model_hash():
-            should_download = self._model_sha256().lower() != self._expected_model_hash().lower()
-            if should_download:
-                print(">> A newer AI model is available")
-        if should_download:
-            self.after(0, lambda: self.lbl_status_main.configure(text="สถานะ: 📥 กำลังโหลดโมเดล AI...", text_color="#FFB000"))
-            print(">> 📥 ไม่พบไฟล์โมเดล AI ในเครื่อง กำลังดาวน์โหลดอัตโนมัติ... (อาจใช้เวลา 1-2 นาที ห้ามปิดโปรแกรม)")
-            self.update() 
-            try:
-                self._download_model("model is missing or outdated")
-                print(">> ✅ ดาวน์โหลดไฟล์ best.pt สำเร็จ!")
-                return True
-            except Exception as e:
-                print(f">> ❌ โหลดโมเดลล้มเหลว (เช็คอินเทอร์เน็ต หรือลิงก์ GITHUB_MODEL_URL): {e}")
-                self.lbl_status_main.configure(text="สถานะ: 🔴 โหลด AI ล้มเหลว", text_color="red")
-                return False
-        return True
+    def resolve_model_path(self, path_str=None):
+        target = (path_str or getattr(self, "model_path", "best.pt") or "best.pt").strip()
+        if os.path.isabs(target):
+            return target
+        return app_path(target)
 
-    def _expected_model_hash(self):
-        return (
-            self.model_manifest.get("sha256")
-            or self.release_manifest.get("model_sha256")
-            or GITHUB_MODEL_SHA256
-            or None
-        )
+    def scan_model_files(self):
+        found = []
+        seen = set()
+        search_dirs = [(APP_DIR, ""), (app_path("models"), "models")]
+        for directory, prefix in search_dirs:
+            if not os.path.isdir(directory):
+                continue
+            for name in sorted(os.listdir(directory)):
+                if name.lower().endswith(".pt"):
+                    rel = os.path.join(prefix, name) if prefix else name
+                    norm = os.path.normcase(os.path.abspath(os.path.join(directory, name)))
+                    if norm not in seen:
+                        seen.add(norm)
+                        found.append(rel)
+        current = (self.model_path or "best.pt").strip()
+        if current:
+            norm_cur = os.path.normcase(os.path.abspath(self.resolve_model_path(current)))
+            if norm_cur not in seen and os.path.exists(self.resolve_model_path(current)):
+                found.append(current)
+        if not found:
+            found.append("best.pt")
+        return found
 
-    def _model_download_url(self):
-        return self.model_manifest.get("download_url") or GITHUB_MODEL_URL
-
-    def _download_model(self, reason):
-        model_file = app_path("best.pt")
-        self.lbl_status_main.configure(text="Status: downloading AI model...", text_color="#FFB000")
-        print(f">> Downloading AI model: {reason}")
-        actual_hash = download_validated_model(
-            self._model_download_url(),
-            model_file,
-            self._expected_model_hash(),
-            self._validate_model_path,
-        )
-        print(f">> AI model downloaded (SHA256 {actual_hash[:12]}...)")
-        return actual_hash
-
-    def _load_and_validate_model(self):
-        return self._validate_model_path(app_path("best.pt"))
+    def _load_and_validate_model(self, model_path=None):
+        resolved = self.resolve_model_path(model_path)
+        if not os.path.exists(resolved):
+            raise FileNotFoundError(f"ไม่พบไฟล์โมเดล: {resolved}")
+        return self._validate_model_path(resolved)
 
     def _validate_model_path(self, model_path):
         model = YOLO(model_path)
         model(np.zeros((160, 160, 3), dtype=np.uint8), verbose=False, conf=0.1)
         return model
 
-    def load_model_with_recovery(self):
-        if not self.check_and_download_model():
-            return False
-        def recover_model(first_error):
-            print(f">> AI model load/inference failed: {first_error}")
-            self.model = None
-            self.model_validated = False
-            gc.collect()
-            self._download_model("load or inference validation failed")
-
+    def load_selected_model(self):
         try:
-            self.model, recovered = load_with_single_recovery(
-                self._load_and_validate_model, recover_model
-            )
+            self.model = self._load_and_validate_model(self.model_path)
             self.model_validated = True
-            if recovered:
-                print(">> AI model recovered successfully after downloading a fresh copy")
             return True
         except Exception as error:
             self.model = None
             self.model_validated = False
-            print(f">> AI model is unavailable after recovery: {error}")
+            print(f">> โหลดโมเดล AI ไม่สำเร็จ ({self.model_path}): {error}")
             return False
 
     def init_bot_systems(self):
         self.lbl_status_main.configure(text="สถานะ: 🟡 กำลังเตรียม AI...", text_color="orange")
         self.update()
-        if not self.load_model_with_recovery():
+        if not self.load_selected_model():
             self.lbl_status_main.configure(text="Status: AI model unavailable", text_color="red")
             return
         try:
@@ -387,55 +346,75 @@ class BotApp(ctk.CTk):
             if img is not None and img.shape[2] == 4: self.template_dead = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
             else: self.template_dead = img
             self.lbl_status_main.configure(text="สถานะ: 🟢 พร้อมใช้งาน", text_color="white")
-            print("✅ โหลด AI สำเร็จ!")
+            print(f"✅ โหลด AI สำเร็จ! ({self.model_path})")
             self.after(2000, lambda: self.check_for_updates(silent=True))
         except Exception as e:
             self.lbl_status_main.configure(text="สถานะ: 🔴 โหลด AI ล้มเหลว", text_color="red")
             print(f"❌ Error AI: {e}")
 
-    def force_update_ai(self):
-        if self.running:
-            print(">> ⚠️ กรุณากดหยุดบอท (Master Toggle) ก่อนทำการอัปเดต AI ครับ!")
-            self.lbl_status_main.configure(text="สถานะ: ⚠️ ปิดบอทก่อนอัปเดต", text_color="orange")
+    def refresh_model_list(self):
+        if not hasattr(self, "scroll_models"):
             return
-        self.btn_force_ai.configure(text="⏳ กำลังดาวน์โหลด...", state="disabled", fg_color="#555555")
-        threading.Thread(target=self._process_force_update_ai, daemon=True).start()
+        for w in self.scroll_models.winfo_children():
+            w.destroy()
+        models = self.scan_model_files()
+        if self.var_selected_model.get() not in models:
+            self.var_selected_model.set(models[0])
+        for rel_path in models:
+            exists = os.path.exists(self.resolve_model_path(rel_path))
+            label_text = rel_path if exists else f"{rel_path} (ไม่พบไฟล์)"
+            ctk.CTkRadioButton(
+                self.scroll_models,
+                text=label_text,
+                value=rel_path,
+                variable=self.var_selected_model,
+                font=("Arial", 13),
+            ).pack(anchor="w", padx=12, pady=5)
 
-    def _process_force_update_ai(self):
-        model_file = app_path("best.pt")
+    def browse_model_file(self):
+        path = filedialog.askopenfilename(
+            title="เลือกไฟล์ Model Monster (.pt)",
+            initialdir=APP_DIR,
+            filetypes=[("PyTorch YOLO Model", "*.pt"), ("All files", "*.*")],
+        )
+        if not path:
+            return
         try:
-            manifest = fetch_model_manifest(GITHUB_MODEL_MANIFEST_URL)
-            if is_newer_version(manifest["min_app_version"], CURRENT_VERSION):
-                raise RuntimeError(
-                    f"AI model requires app v{manifest['min_app_version']} or newer"
-                )
-            self.model_manifest = manifest
-            if os.path.exists(model_file):
-                self.model = None; gc.collect(); time.sleep(1)
-                print(">> เตรียมแทนที่โมเดลเดิมเมื่อดาวน์โหลดไฟล์ใหม่สำเร็จ")
-            self.after(0, lambda: self.lbl_status_main.configure(text="สถานะ: 📥 กำลังโหลดโมเดล AI...", text_color="#FFB000"))
-            print(">> 📥 กำลังดาวน์โหลดโมเดล AI ใหม่ล่าสุดจาก GitHub... (ห้ามปิดโปรแกรม)")
-            self._download_model("manual update")
-            print(">> ✅ ดาวน์โหลดไฟล์ best.pt ใหม่สำเร็จ!")
-            self.after(0, lambda: self.btn_force_ai.configure(text="✅ อัปเดต AI สำเร็จ", fg_color="green"))
-            self.after(0, self.reload_ai_model)
-        except Exception as e:
-            print(f">> ❌ อัปเดตโมเดลล้มเหลว: {e}")
-            self.after(0, lambda: self.btn_force_ai.configure(text="❌ ล้มเหลว (คลิกเพื่อลองใหม่)", fg_color="#FF3333", state="normal"))
-            self.after(4000, lambda: self.btn_force_ai.configure(text="🔄 บังคับอัปเดตโมเดล AI (best.pt)", fg_color="#8B0000", state="normal", hover_color="#6B0000"))
+            rel = os.path.relpath(path, APP_DIR)
+            chosen = rel if not rel.startswith("..") else path
+        except ValueError:
+            chosen = path
+        self.var_selected_model.set(chosen)
+        self.model_path = chosen
+        self.refresh_model_list()
+        self.apply_selected_model()
 
-    def reload_ai_model(self):
-        self.lbl_status_main.configure(text="สถานะ: 🟡 กำลังเตรียม AI...", text_color="orange")
+    def apply_selected_model(self):
+        if self.running:
+            print(">> ⚠️ กรุณากดหยุดบอท (Master Toggle) ก่อนเปลี่ยน Model ครับ!")
+            self.lbl_status_main.configure(text="สถานะ: ⚠️ ปิดบอทก่อนเปลี่ยน Model", text_color="orange")
+            return
+        chosen = self.var_selected_model.get().strip() or "best.pt"
+        self.lbl_status_main.configure(text="สถานะ: 🟡 กำลังโหลด Model...", text_color="orange")
+        self.lbl_active_model.configure(text=f"กำลังโหลด: {chosen}", text_color="#FFCC66")
+        self.update()
         try:
-            self.model = self._load_and_validate_model()
+            self.model = None
+            gc.collect()
+            new_model = self._load_and_validate_model(chosen)
+            self.model = new_model
             self.model_validated = True
+            self.model_path = chosen
+            self.save_config(silent=True)
+            self.lbl_active_model.configure(text=f"กำลังใช้งาน: {self.model_path}", text_color="#66CC88")
             self.lbl_status_main.configure(text="สถานะ: 🟢 พร้อมใช้งาน", text_color="white")
-            print(">> ✅ นำ AI ตัวใหม่เข้าสู่ระบบพร้อมใช้งานแล้ว!")
-            self.after(3000, lambda: self.btn_force_ai.configure(text="🔄 บังคับอัปเดตโมเดล AI (best.pt)", fg_color="#8B0000", state="normal", hover_color="#6B0000"))
+            print(f">> 🧠 เปลี่ยน Model Monster เป็น [{self.model_path}] สำเร็จ!")
         except Exception as e:
-            self.lbl_status_main.configure(text="สถานะ: 🔴 โหลด AI ล้มเหลว", text_color="red")
-            print(f"❌ Error AI: {e}")
-            self.after(3000, lambda: self.btn_force_ai.configure(text="🔄 บังคับอัปเดตโมเดล AI (best.pt)", fg_color="#8B0000", state="normal", hover_color="#6B0000"))
+            self.model = None
+            self.model_validated = False
+            self.lbl_active_model.configure(text=f"โหลดไม่สำเร็จ: {chosen}", text_color="#FF6666")
+            self.lbl_status_main.configure(text="Status: AI model unavailable", text_color="red")
+            print(f">> ❌ โหลดโมเดล [{chosen}] ล้มเหลว: {e}")
 
     def refresh_ui_vars(self):
         self._loading_ui = True
@@ -549,6 +528,7 @@ class BotApp(ctk.CTk):
             ("settings", "⚙️"),
             ("control_settings", "🔧"),
             ("potion", "💊"),
+            ("model_monster", "🧠"),
             ("camera", "📺"),
         ]
         for idx, (key, icon) in enumerate(nav_items):
@@ -576,6 +556,7 @@ class BotApp(ctk.CTk):
         self.tab_settings = self.tab_pages["settings"]
         self.tab_control_settings = self.tab_pages["control_settings"]
         self.tab_potion = self.tab_pages["potion"]
+        self.tab_model_monster = self.tab_pages["model_monster"]
         self.tab_camera = self.tab_pages["camera"]
 
         # ==================== TAB 1: ควบคุม ====================
@@ -591,10 +572,8 @@ class BotApp(ctk.CTk):
         ctk.CTkSwitch(sw_frame, text="ปั้มยา", variable=self.var_pot_en, command=self.toggle_pot_switch, font=("Arial", 12)).pack(side="left", expand=True, pady=7, padx=4)
 
         ctk.CTkLabel(self.tab_main, text="System Log (ประวัติการทำงาน)", font=("Arial", 13, "bold"), text_color="#A0A0A0").pack(side="top", anchor="w", padx=10, pady=(0, 3))
-        self.log_textbox = ctk.CTkTextbox(self.tab_main, height=220, fg_color="#000000", text_color="#00FF00", font=("Consolas", 11))
+        self.log_textbox = ctk.CTkTextbox(self.tab_main, height=240, fg_color="#000000", text_color="#00FF00", font=("Consolas", 11))
         self.log_textbox.pack(side="top", fill="both", expand=True, padx=10, pady=3)
-        self.lbl_hotkeys = ctk.CTkLabel(self.tab_main, text="", font=("Arial", 12), text_color="#888888", justify="left")
-        self.lbl_hotkeys.pack(side="top", pady=(6, 6))
         self.btn_preflight = ctk.CTkButton(
             self.tab_main,
             text="ตรวจสอบระบบ",
@@ -604,10 +583,12 @@ class BotApp(ctk.CTk):
             hover_color="#256528",
             command=self.run_preflight_ui,
         )
-        self.btn_preflight.pack(side="top", pady=(0, 5))
-        self.update_hotkey_display() 
+        self.btn_preflight.pack(side="top", pady=(8, 5))
         self.btn_update = ctk.CTkButton(self.tab_main, text="🔄 ตรวจสอบเวอร์ชันใหม่", width=170, height=28, fg_color="#3B8ED0", command=self.check_for_updates)
-        self.btn_update.pack(side="bottom", pady=(0, 8))
+        self.btn_update.pack(side="top", pady=(0, 10))
+        self.lbl_hotkeys = ctk.CTkLabel(self.tab_main, text="", font=("Arial", 11), text_color="#6E7681", justify="right")
+        self.lbl_hotkeys.place(relx=1.0, rely=1.0, anchor="se", x=-8, y=-6)
+        self.update_hotkey_display()
 
         # ==================== Shared Config Variables ====================
         self.var_game_title = ctk.StringVar(value=self.game_title); self.var_offset = ctk.StringVar(value=str(self.offset_px))
@@ -684,9 +665,6 @@ class BotApp(ctk.CTk):
         ctk.CTkLabel(self.scroll_cfg, text="3. ความแม่นยำ AI (0.1-1.0)", font=("Arial", 16, "bold")).pack(anchor="w", pady=(15, 5))
         self.create_input_row(self.scroll_cfg, "Monster:", self.var_conf_monster)
         self.create_input_row(self.scroll_cfg, "Rare Item:", self.var_conf_rare)
-        
-        self.btn_force_ai = ctk.CTkButton(self.scroll_cfg, text="🔄 บังคับอัปเดตโมเดล AI (best.pt)", fg_color="#8B0000", hover_color="#6B0000", height=32, command=self.force_update_ai)
-        self.btn_force_ai.pack(pady=(10, 5))
 
         self.btn_save = self._create_save_footer(self.tab_settings, "💾 บันทึกการตั้งค่า (Save)")
 
@@ -767,7 +745,51 @@ class BotApp(ctk.CTk):
 
         self._create_save_footer(self.tab_potion, "💾 บันทึกการตั้งค่ายา & บัพ (Save)", include_status=True)
 
-        # ==================== TAB 5: กล้อง (YOLO) ====================
+        # ==================== TAB 5: Model Monster ====================
+        ctk.CTkLabel(self.tab_model_monster, text="🧠 Model Monster (.pt)", font=("Arial", 17, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
+        self.lbl_active_model = ctk.CTkLabel(
+            self.tab_model_monster,
+            text=f"กำลังใช้งาน: {self.model_path}",
+            font=("Arial", 12, "bold"),
+            text_color="#66CC88",
+        )
+        self.lbl_active_model.pack(anchor="w", padx=12, pady=(0, 8))
+
+        self.var_selected_model = ctk.StringVar(value=self.model_path)
+        self.scroll_models = ctk.CTkScrollableFrame(self.tab_model_monster, fg_color="#181A1F", corner_radius=8)
+        self.scroll_models.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        self.refresh_model_list()
+
+        model_btn_row = ctk.CTkFrame(self.tab_model_monster, fg_color="transparent")
+        model_btn_row.pack(fill="x", padx=10, pady=(0, 6))
+        ctk.CTkButton(
+            model_btn_row,
+            text="🔄 รีเฟรชรายการ",
+            height=30,
+            fg_color="#3A3F4B",
+            hover_color="#4B5262",
+            command=self.refresh_model_list,
+        ).pack(side="left", expand=True, fill="x", padx=(0, 4))
+        ctk.CTkButton(
+            model_btn_row,
+            text="📂 เลือกไฟล์ .pt...",
+            height=30,
+            fg_color="#3A3F4B",
+            hover_color="#4B5262",
+            command=self.browse_model_file,
+        ).pack(side="left", expand=True, fill="x", padx=(4, 0))
+
+        ctk.CTkButton(
+            self.tab_model_monster,
+            text="✅ โหลดและใช้งานโมเดลที่เลือก",
+            height=36,
+            font=("Arial", 13, "bold"),
+            fg_color="#1F6AA5",
+            hover_color="#195788",
+            command=self.apply_selected_model,
+        ).pack(fill="x", padx=10, pady=(0, 8))
+
+        # ==================== TAB 6: กล้อง (YOLO) ====================
         ctk.CTkLabel(self.tab_camera, text="Live Preview", font=("Arial", 18, "bold")).pack(pady=10)
         self.camera_label = ctk.CTkLabel(self.tab_camera, text="[รอการเชื่อมต่อภาพจากเกม]", width=410, height=280, fg_color="#1E1E1E", corner_radius=10)
         self.camera_label.pack(pady=8)
@@ -852,7 +874,7 @@ class BotApp(ctk.CTk):
             self.after(0, lambda: self.btn_update.configure(text="❌ ดาวน์โหลดล้มเหลว", fg_color="#FF3333", state="normal"))
 
     def update_hotkey_display(self):
-        self.lbl_hotkeys.configure(text=f"📌 Hotkey หลัก:\n• [{self.hk_master.upper()}] เริ่ม/หยุด ทำงานทั้งหมด (Master Toggle)")
+        self.lbl_hotkeys.configure(text=f"📌 [{self.hk_master.upper()}] เริ่ม/หยุด")
         
     def add_buff_ui_row(self, k, cooldown, cast_delay="0.5"):
         r = ctk.CTkFrame(self.buff_rows_container, fg_color="transparent")
@@ -930,7 +952,8 @@ class BotApp(ctk.CTk):
             'RareItemAction': self.var_rare_action.get().strip(),
             'RareItemKey': self.var_rare_key.get().strip().lower(),
             'MouseDevice': self.var_mouse_device.get().strip(),
-            'KeyboardDevice': self.var_keyboard_device.get().strip()
+            'KeyboardDevice': self.var_keyboard_device.get().strip(),
+            'ModelPath': self.model_path,
         }
         config['AI_CONFIDENCE'] = {'ConfMonster': self.var_conf_monster.get().strip(), 'ConfRareItem': self.var_conf_rare.get().strip()}
         config['HOTKEYS'] = {'MasterToggle': self.var_hk_master.get().strip().lower()}
@@ -1190,7 +1213,7 @@ class BotApp(ctk.CTk):
         model_file = app_path("best.pt")
         model_exists = os.path.isfile(model_file) and os.path.getsize(model_file) > 0
         if not self.model_validated or self.model is None:
-            self.model_validated = self.load_model_with_recovery()
+            self.model_validated = self.load_selected_model()
             model_exists = os.path.isfile(model_file) and os.path.getsize(model_file) > 0
         results.append(PreflightResult(
             "AI model file", model_exists, model_file if model_exists else "best.pt is missing",
