@@ -69,7 +69,7 @@ from runtime_systems import (
 # =========================================================
 # 🌟 ตั้งค่า Auto-Update 
 # =========================================================
-CURRENT_VERSION = "2.8.1"
+CURRENT_VERSION = "2.8.2"
 GITHUB_VERSION_URL = "https://raw.githubusercontent.com/looknamx/SET/main/version.txt"
 GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/looknamx/SET/main/release_manifest.json"
 GITHUB_MODEL_MANIFEST_URL = "https://raw.githubusercontent.com/looknamx/SET/main/model_manifest.json"
@@ -124,7 +124,13 @@ class RedirectText(object):
     def __init__(self, text_widget, app):
         self.text_widget = text_widget; self.app = app
     def write(self, string):
-        if string.strip(): self.app.after(0, self._write, string + "\n")
+        if string.strip():
+            timestamp = datetime.now().strftime("%H:%M:%S")
+            formatted = "\n".join(
+                f"[{timestamp}] {line}" for line in string.rstrip().splitlines() if line.strip()
+            )
+            if formatted:
+                self.app.after(0, self._write, formatted + "\n")
     def _write(self, string):
         self.text_widget.insert("end", string); self.text_widget.see("end") 
         lines = self.text_widget.get("0.0", "end-1c").count('\n')
