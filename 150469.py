@@ -1,3 +1,10 @@
+import os
+import sys
+if getattr(sys, "frozen", False) and sys.platform == "win32":
+    import ctypes
+    _console_hwnd = ctypes.windll.kernel32.GetConsoleWindow()
+    if _console_hwnd:
+        ctypes.windll.user32.ShowWindow(_console_hwnd, 0)
 import cv2
 import numpy as np
 import mss
@@ -5,8 +12,6 @@ import interception
 import keyboard
 import time
 import win32gui
-import os
-import sys
 import configparser
 import threading
 import customtkinter as ctk
@@ -1210,27 +1215,19 @@ class BotApp(ctk.CTk):
             except Exception as error:
                 results.append(PreflightResult("Mouse", False, str(error)))
 
-        model_file = app_path("best.pt")
+        model_file = self.resolve_model_path()
         model_exists = os.path.isfile(model_file) and os.path.getsize(model_file) > 0
         if not self.model_validated or self.model is None:
             self.model_validated = self.load_selected_model()
             model_exists = os.path.isfile(model_file) and os.path.getsize(model_file) > 0
         results.append(PreflightResult(
-            "AI model file", model_exists, model_file if model_exists else "best.pt is missing",
+            "AI model file", model_exists, model_file if model_exists else f"{self.model_path} is missing",
         ))
         results.append(PreflightResult(
             "AI inference",
             self.model_validated and self.model is not None,
-            "load and test inference passed" if self.model_validated else "recovery failed",
+            "load and test inference passed" if self.model_validated else "load failed",
         ))
-        expected_hash = self._expected_model_hash()
-        if model_exists and expected_hash:
-            hash_matches = self._model_sha256().lower() == expected_hash.lower()
-            results.append(PreflightResult(
-                "AI model hash", hash_matches,
-                "release model" if hash_matches else "custom model or release hash mismatch",
-                required=False,
-            ))
 
         window_info = get_window_debug_info(self.game_title)
         window_found = bool(window_info["game_hwnd"])
